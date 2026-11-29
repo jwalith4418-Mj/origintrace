@@ -31,7 +31,8 @@ All notable changes to origintrace are documented here.
 ### Added
 
 - Evidence-first origin discovery with weighted, inspectable signals.
-- 19 passive sources plus active validation and a non-routable target guard.
+- Up to 15 passive sources plus active validation and a non-routable target
+  guard.
 - CDN, WAF, and hosting-ASN datasets shipped inside the package.
 - JARM-style TLS fingerprinting and TLS stack comparison.
 - YAML rule library, JSON and Markdown reports, and an offline test suite.
