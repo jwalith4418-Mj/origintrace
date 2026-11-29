@@ -182,8 +182,9 @@ def run(context: ScanContext, options: Optional[Options] = None) -> ScanContext:
         # Advanced sources are opt-in: every one of them makes an outbound
         # request to a third party, which should be a deliberate choice.
         sources.extend(_discovery.extended_sources(context.baseline_headers))
+        planned = len(sources) + (1 if subdomains else 0)
         _emit(options, "discovery",
-              f"{len(sources)} sources ({len(sources) - len(_discovery.DEFAULT_SOURCES)} advanced)")
+              f"{planned} sources ({len(sources) - len(_discovery.DEFAULT_SOURCES)} advanced)")
 
     def _on_source(name: str, count: int, error: str) -> None:
         note = f"error: {error}" if error else f"{count} new address(es)"

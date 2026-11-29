@@ -6,11 +6,13 @@
 
 **Find the server behind a CDN — and know why you believe it.**
 
+[![CI](https://github.com/vulnquest58/origintrace/actions/workflows/ci.yml/badge.svg)](https://github.com/vulnquest58/origintrace/actions/workflows/ci.yml)
 [![Tests](https://img.shields.io/badge/tests-156%20passing-4de4a4?style=flat-square)](tests)
 [![Python](https://img.shields.io/badge/python-3.9%2B-45e3ff?style=flat-square)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-MIT-8d6bff?style=flat-square)](LICENSE)
 [![Dependencies](https://img.shields.io/badge/runtime%20deps-3-ffc557?style=flat-square)](pyproject.toml)
 [![API keys](https://img.shields.io/badge/API%20keys-none-4de4a4?style=flat-square)](#datasets)
+[![Contributions](https://img.shields.io/badge/contributions-welcome-4de4a4?style=flat-square)](CONTRIBUTING.md)
 
 </div>
 
@@ -96,8 +98,8 @@ claimed**. This is the behaviour that matters — the tool refuses to guess.
 
 ```bash
 origintrace example.com                 # the basics
-origintrace example.com --all           # every technique
-origintrace example.com --extended      # + 8 advanced passive sources
+origintrace example.com --all           # extended sources + hints
+origintrace example.com --extended      # advanced passive sources
 origintrace example.com --jarm          # active JARM-style TLS fingerprint
 origintrace example.com --save reports  # JSON + Markdown artefacts
 origintrace example.com --json          # for pipelines
@@ -110,10 +112,11 @@ origintrace --explain 203.0.113.9 -d example.com
 | Flag | Meaning |
 | :--- | :--- |
 | `-d, --domain NAME` | target domain when the positional argument is an IP |
-| `--all` | enable every technique (`--extended` + `--hints` + fingerprinting) |
+| `--all` | enable `--extended` and `--hints` (JARM remains opt-in) |
 | `--extended` | advanced passive sources |
 | `--jarm` | active JARM-style TLS fingerprint (ten `ClientHello`s per host) |
 | `--progress` | stream each source's result to stderr as it completes |
+| `--explain IP` | explain one IP from a previous run |
 | `--json` / `--markdown` | output format |
 | `--save DIR` | write both artefacts |
 | `-v, --verbose` | list every candidate, not just the top few |
@@ -138,21 +141,23 @@ Passive sources complete at different speeds; `--progress` prints each result th
 moment it lands instead of waiting for the slowest one.
 
 ```console
-$ origintrace iana.org --hints --progress
+$ origintrace iana.org --extended --hints --progress
   [baseline    ] fetching https://iana.org/
   [baseline    ] 301 · 301 Moved Permanently
-  [discovery   ] 14 sources (0 advanced)
+  [discovery   ] 15 sources (10 advanced)
   [source:dns  ] 1 new address(es)
-  [source:mx   ] 4 new address(es)
-  [source:ct   ] 13 new address(es)
-  [source:subdomains] 1 new address(es)
-  [discovery   ] 8 candidate address(es)
-  [classify    ] 2 behind a CDN, 17 direct
+  [source:mx   ] 2 new address(es)
+  ...
+  [source:subdomains] 0 new address(es)
+  [discovery   ] 5 candidate address(es)
+  [classify    ] 2 behind a CDN, 3 direct
   [tlsfp       ] baseline TLSv1.3/TLS_AES_256_GCM_SHA384
-  [validate    ] 192.0.43.8  4 signal(s)
+  [validate    ] 192.0.43.8  5 signal(s)
 
   ORIGIN  192.0.43.8   confidence 100/100   [ORIGIN]
 ```
+
+Exact counts vary with DNS answers and upstream source availability.
 
 ---
 
@@ -163,15 +168,15 @@ $ origintrace iana.org --hints --progress
    │ baseline │──▶│ discovery │──▶│classification│──▶│ validation │──▶│ scoring │
    └──────────┘   └───────────┘   └──────────────┘   └────────────┘   └─────────┘
         │              │                  │                  │              │
-   public page    19 passive        CDN / WAF /        cert SAN,      saturating
-   = reference    sources, no       hosting lookup     vhost, canary, evidence
-   for compare    target traffic    (skip edges)       favicon, JARM  → verdict
+   public page    up to 15          CDN / WAF /        cert SAN,      saturating
+   = reference    passive sources,  hosting lookup     vhost, canary, evidence
+   for compare    no target traffic (skip edges)       favicon, JARM  → verdict
 ```
 
 | Stage | What happens | Why it is ordered this way |
 | :--- | :--- | :--- |
 | **Baseline** | Fetch the public page | Without a reference, there is nothing to compare against — comparing against nothing is how a parking page gets reported as an origin |
-| **Discovery** | 19 passive sources, zero packets to the target | Keeps the scan quiet and inside programs that forbid active scanning of ancillary hosts |
+| **Discovery** | Up to 15 passive sources, zero packets to the target | Keeps the scan quiet and inside programs that forbid active scanning of ancillary hosts |
 | **Classification** | CDN / WAF / hosting lookup | A Cloudflare edge never needs a vhost probe; skipping it saves most of the runtime |
 | **Validation** | Per candidate, in order of signal strength | Each check answers one narrow question and returns *evidence*, not a boolean |
 | **Scoring** | Saturating combination → verdict | Scoring reads evidence, so it must run last |
@@ -399,7 +404,7 @@ origintrace/
 ├── data/          shipped datasets
 └── rules/         25 YAML rules
 tests/             156 offline tests
-docs/              architecture and evidence model
+docs/              architecture, evidence model, and launch kit
 ```
 
 ---
@@ -418,9 +423,34 @@ docs/              architecture and evidence model
 
 ---
 
+## Community and contributing
+
+Contributions are welcome from Python developers, network and security
+researchers, OSINT practitioners, technical writers, dataset curators, and
+independent testers.
+
+- Read [`CONTRIBUTING.md`](CONTRIBUTING.md) for setup, source rules, dataset
+  provenance, evidence-weight changes, and pull request expectations.
+- Follow the [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
+- Report vulnerabilities privately through [GitHub Security Advisories](https://github.com/vulnquest58/origintrace/security/advisories/new),
+  never in a public issue. See [`SECURITY.md`](SECURITY.md).
+- Ask usage questions, share workflows, and propose larger changes in
+  [GitHub Discussions](https://github.com/vulnquest58/origintrace/discussions).
+- Browse the [good first issues](https://github.com/vulnquest58/origintrace/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
+  and [help wanted issues](https://github.com/vulnquest58/origintrace/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22).
+- Use the [community launch kit](docs/launch-kit.md) when sharing the project;
+  it contains accurate descriptions and claim guardrails.
+
+If origintrace saves you time, star the repository and tell one person who does
+authorised reconnaissance. Please disclose your affiliation when posting and
+follow each community's rules.
+
+---
+
 ## Licence
 
-MIT — see [`LICENSE`](LICENSE).
+MIT — see [`LICENSE`](LICENSE). The authorised-use notice is in
+[`NOTICE`](NOTICE) and remains part of the project.
 
 > [!WARNING]
 > **Authorised use only.** Use this exclusively against systems for which you

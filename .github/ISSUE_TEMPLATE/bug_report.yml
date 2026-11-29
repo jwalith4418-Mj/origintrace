@@ -1,0 +1,75 @@
+name: Bug report
+description: Report a reproducible defect in origintrace.
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug. Remove credentials, private
+        keys, customer data, and third-party target details before submitting.
+
+        For suspected security vulnerabilities, use
+        [private vulnerability reporting](https://github.com/vulnquest58/origintrace/security/advisories/new)
+        instead of a public issue.
+  - type: input
+    id: version
+    attributes:
+      label: origintrace version
+      description: Output of `origintrace --version`.
+      placeholder: origintrace 1.0.0
+    validations:
+      required: true
+  - type: input
+    id: python
+    attributes:
+      label: Python version and platform
+      description: Output of `python --version` and your operating system.
+      placeholder: Python 3.12.4 on Ubuntu 24.04
+    validations:
+      required: true
+  - type: input
+    id: install
+    attributes:
+      label: Install method
+      description: pip install from a checkout, editable install, wheel, container, etc.
+      placeholder: pip install -e ".[dev]" from commit abc1234
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command and configuration
+      description: The smallest command or input that reproduces the issue. Redact secrets and third-party targets.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Relevant output or logs
+      description: Include console, JSON, or traceback output when useful. Redact sensitive data.
+      render: shell
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Confirmations
+      options:
+        - label: I searched existing issues and discussions before opening this report.
+          required: true
+        - label: I removed secrets, credentials, private keys, and third-party target details.
+          required: true
+        - label: I was authorised to run the command that produced this report.
+          required: true

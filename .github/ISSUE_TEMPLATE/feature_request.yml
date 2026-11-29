@@ -1,0 +1,60 @@
+name: Feature request
+description: Suggest a source, signal, dataset, output, or workflow improvement.
+title: "[feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describe the problem first, then the smallest change that would solve it.
+        For open-ended ideas, a
+        [discussion](https://github.com/vulnquest58/origintrace/discussions)
+        may be a better fit.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What are you trying to accomplish, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the source, signal, dataset, CLI, output, or workflow you would like to see.
+    validations:
+      required: true
+  - type: textarea
+    id: provenance
+    attributes:
+      label: Data or source provenance
+      description: For a new source or dataset, include the upstream URL, terms, rate limits, and whether an API key is required.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Passive source
+        - Evidence and scoring
+        - CDN, WAF, or hosting dataset
+        - TLS or JARM fingerprinting
+        - CLI and reports
+        - Documentation
+        - Packaging and installation
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: contribution
+    attributes:
+      label: Willingness to contribute
+      description: Optional. Say whether you can help with a design, implementation, fixtures, documentation, or independent validation.
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Confirmations
+      options:
+        - label: I searched existing issues and discussions for a similar request.
+          required: true
+        - label: This request is for authorised testing and does not weaken a documented safety default.
+          required: true

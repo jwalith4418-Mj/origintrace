@@ -1,0 +1,13 @@
+origintrace — authorised use only
+
+origintrace is security tooling. It must be used exclusively against systems for
+which you hold explicit, documented authorisation: an engagement contract, a bug
+bounty program scope that permits the activity, or systems you own.
+
+Enumerating infrastructure outside an authorised scope can violate computer
+misuse law in most jurisdictions and the terms of the program you are working
+under. The authors accept no liability for misuse.
+
+This notice is separate from the MIT license in LICENSE. The MIT license grants
+the software rights described there; this notice describes the intended and
+authorised use of the tool.
