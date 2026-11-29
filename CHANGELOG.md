@@ -19,6 +19,7 @@ All notable changes to origintrace are documented here.
 - Corrected the README source count and documented that `--all` does not enable
   JARM.
 - Modernised package license metadata and included `NOTICE` in distributions.
+- CI uses Ubuntu 22.04 for the Python 3.9 job and current action majors.
 
 ### Fixed
 
