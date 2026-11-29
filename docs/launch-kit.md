@@ -8,6 +8,9 @@ Use the canonical links below, adapt the drafts to the audience, and follow each
 community's rules. Do not post the same text everywhere without context, and
 disclose your affiliation with the project.
 
+The first GitHub announcement is live at
+https://github.com/vulnquest58/origintrace/discussions/10.
+
 ## Project facts
 
 | Field | Value |
@@ -33,6 +36,8 @@ disclose your affiliation with the project.
 | Code of conduct | https://github.com/vulnquest58/origintrace/blob/main/CODE_OF_CONDUCT.md |
 | Security policy | https://github.com/vulnquest58/origintrace/blob/main/SECURITY.md |
 | Discussions | https://github.com/vulnquest58/origintrace/discussions |
+| Launch discussion | https://github.com/vulnquest58/origintrace/discussions/10 |
+| Welcome issue | https://github.com/vulnquest58/origintrace/issues/3 |
 | Good first issues | https://github.com/vulnquest58/origintrace/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22 |
 | Help wanted issues | https://github.com/vulnquest58/origintrace/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22 |
 | Evidence model | https://github.com/vulnquest58/origintrace/blob/main/docs/EVIDENCE-MODEL.md |

@@ -429,13 +429,15 @@ Contributions are welcome from Python developers, network and security
 researchers, OSINT practitioners, technical writers, dataset curators, and
 independent testers.
 
+- Start with the [contributor welcome issue](https://github.com/vulnquest58/origintrace/issues/3).
 - Read [`CONTRIBUTING.md`](CONTRIBUTING.md) for setup, source rules, dataset
   provenance, evidence-weight changes, and pull request expectations.
 - Follow the [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
 - Report vulnerabilities privately through [GitHub Security Advisories](https://github.com/vulnquest58/origintrace/security/advisories/new),
   never in a public issue. See [`SECURITY.md`](SECURITY.md).
 - Ask usage questions, share workflows, and propose larger changes in
-  [GitHub Discussions](https://github.com/vulnquest58/origintrace/discussions).
+  [GitHub Discussions](https://github.com/vulnquest58/origintrace/discussions),
+  or join the [launch discussion](https://github.com/vulnquest58/origintrace/discussions/10).
 - Browse the [good first issues](https://github.com/vulnquest58/origintrace/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
   and [help wanted issues](https://github.com/vulnquest58/origintrace/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22).
 - Use the [community launch kit](docs/launch-kit.md) when sharing the project;

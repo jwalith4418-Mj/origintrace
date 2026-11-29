@@ -24,7 +24,7 @@ You do not need to be a security researcher to make a meaningful contribution.
 
 If you are unsure where to begin, open a
 [discussion](https://github.com/vulnquest58/origintrace/discussions) or comment on
-the [contributor welcome issue](https://github.com/vulnquest58/origintrace/issues/1).
+the [contributor welcome issue](https://github.com/vulnquest58/origintrace/issues/3).
 
 ## Before you start
 
