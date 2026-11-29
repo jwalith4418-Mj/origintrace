@@ -7,6 +7,7 @@
 **Find the server behind a CDN — and know why you believe it.**
 
 [![CI](https://github.com/vulnquest58/origintrace/actions/workflows/ci.yml/badge.svg)](https://github.com/vulnquest58/origintrace/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/vulnquest58/origintrace?style=flat-square)](https://github.com/vulnquest58/origintrace/releases/tag/v1.0.0)
 [![Tests](https://img.shields.io/badge/tests-156%20passing-4de4a4?style=flat-square)](tests)
 [![Python](https://img.shields.io/badge/python-3.9%2B-45e3ff?style=flat-square)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-MIT-8d6bff?style=flat-square)](LICENSE)
@@ -50,6 +51,10 @@ site?"* — which is precisely where false positives come from.
 ---
 
 ## Install
+
+Download the wheel or source archive from the
+[v1.0.0 release](https://github.com/vulnquest58/origintrace/releases/tag/v1.0.0),
+or install from a checkout:
 
 ```bash
 pip install .              # from a checkout
@@ -440,6 +445,8 @@ independent testers.
   or join the [launch discussion](https://github.com/vulnquest58/origintrace/discussions/10).
 - Browse the [good first issues](https://github.com/vulnquest58/origintrace/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
   and [help wanted issues](https://github.com/vulnquest58/origintrace/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22).
+- Share the [v1.0.0 release](https://github.com/vulnquest58/origintrace/releases/tag/v1.0.0)
+  with your team or community.
 - Use the [community launch kit](docs/launch-kit.md) when sharing the project;
   it contains accurate descriptions and claim guardrails.
 

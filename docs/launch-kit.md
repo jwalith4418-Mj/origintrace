@@ -21,6 +21,7 @@ https://github.com/vulnquest58/origintrace/discussions/10.
 | Runtime dependencies | `httpx`, `dnspython`, `PyYAML` |
 | License | MIT, with an authorised-use notice in `NOTICE` |
 | Repository | https://github.com/vulnquest58/origintrace |
+| Release | https://github.com/vulnquest58/origintrace/releases/tag/v1.0.0 |
 | Tests | 156 offline tests |
 | Datasets | 3,131 CDN networks, 45 WAF vendors, 66 hosting ASNs |
 | Rule library | 25 YAML rules |
@@ -32,6 +33,7 @@ https://github.com/vulnquest58/origintrace/discussions/10.
 | Asset | URL |
 | :--- | :--- |
 | Repository | https://github.com/vulnquest58/origintrace |
+| v1.0.0 release | https://github.com/vulnquest58/origintrace/releases/tag/v1.0.0 |
 | Contributing guide | https://github.com/vulnquest58/origintrace/blob/main/CONTRIBUTING.md |
 | Code of conduct | https://github.com/vulnquest58/origintrace/blob/main/CODE_OF_CONDUCT.md |
 | Security policy | https://github.com/vulnquest58/origintrace/blob/main/SECURITY.md |
@@ -150,6 +152,7 @@ Also:
 > have explicit written authorisation to test.
 >
 > Repository: https://github.com/vulnquest58/origintrace
+> Release: https://github.com/vulnquest58/origintrace/releases/tag/v1.0.0
 > Contributing: https://github.com/vulnquest58/origintrace/blob/main/CONTRIBUTING.md
 > Good first issues: https://github.com/vulnquest58/origintrace/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22
 
@@ -177,6 +180,7 @@ Also:
 > are linked from the repository.
 >
 > Repository: https://github.com/vulnquest58/origintrace
+> Release: https://github.com/vulnquest58/origintrace/releases/tag/v1.0.0
 >
 > Authorised testing only. Do not use it outside a scope you can document.
 
