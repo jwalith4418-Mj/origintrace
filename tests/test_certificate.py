@@ -115,6 +115,18 @@ def test_unrelated_certificate_produces_no_evidence():
         assert validate.tls_identity(candidate, "example.com") == []
 
 
+def test_reused_baseline_certificate_is_weaker_evidence():
+    cert = _make_certificate(subject_cn="other.test", sans=["other.test"],
+                             sha256="abc123")
+    with mock.patch.object(probe, "certificate", return_value=cert):
+        candidate = __import__("origintrace.models", fromlist=["Candidate"]).Candidate(
+            ip="93.184.216.34")
+        evidence = validate.tls_identity(
+            candidate, "example.com", baseline_cert_sha256="abc123")
+
+    assert [item.kind.value for item in evidence] == ["tls_cert_reused"]
+
+
 def test_unreadable_certificate_produces_no_evidence():
     cert = probe.Certificate(ok=False, error="timeout")
     with mock.patch.object(probe, "certificate", return_value=cert):

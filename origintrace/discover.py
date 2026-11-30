@@ -13,10 +13,12 @@ from __future__ import annotations
 import json
 import logging
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from typing import Callable, Dict, Iterable, Iterator, List, Set, Tuple
 
-from origintrace import probe
+from origintrace import __version__, probe
+from origintrace.sources import _clean
 
 logger = logging.getLogger("origintrace.discover")
 
@@ -31,6 +33,10 @@ class Source:
     name: str
     collect: Callable[[str], Iterable[Hit]]
     enabled: bool = True
+    #: Credential field required by this source, empty for keyless sources.
+    requires: str = ""
+    #: Human-readable purpose used by ``--list-sources``.
+    purpose: str = ""
 
 
 def _http_json(url: str, timeout: float = 8.0):
@@ -41,8 +47,10 @@ def _http_json(url: str, timeout: float = 8.0):
     """
     try:
         import httpx
-        with httpx.Client(timeout=timeout, trust_env=False,
-                          headers={"User-Agent": "origintrace/1.0"}) as client:
+        with httpx.Client(
+                timeout=timeout, trust_env=False,
+                headers={"User-Agent": f"origintrace/{__version__}"},
+        ) as client:
             response = client.get(url)
             if response.status_code != 200:
                 return None
@@ -63,6 +71,12 @@ def from_dns(domain: str) -> Iterator[Hit]:
         yield ip, "current A record"
 
 
+def from_aaaa(domain: str) -> Iterator[Hit]:
+    """Current AAAA records. An IPv6-only origin is still an origin."""
+    for ip in probe.resolve(domain, "AAAA"):
+        yield ip, "current AAAA record"
+
+
 def from_certificate_transparency(domain: str) -> Iterator[Hit]:
     """crt.sh: certificates issued for the name often name an origin host.
 
@@ -76,12 +90,13 @@ def from_certificate_transparency(domain: str) -> Iterator[Hit]:
     seen: Set[str] = set()
     for row in data[:400]:
         for name in str(row.get("name_value", "")).splitlines():
-            name = name.strip().lower().lstrip("*.")
-            if not name or name in seen or not name.endswith(domain):
+            name = str(name).strip().lower().rstrip(".").lstrip("*.")
+            cleaned = _clean(name, domain)
+            if not cleaned or cleaned in seen:
                 continue
-            seen.add(name)
-            for ip in probe.resolve(name, "A")[:2]:
-                yield ip, f"ct: {name}"
+            seen.add(cleaned)
+            for ip in probe.resolve(cleaned, "A")[:2]:
+                yield ip, f"ct: {cleaned}"
 
 
 def from_mx(domain: str) -> Iterator[Hit]:
@@ -94,7 +109,13 @@ def from_mx(domain: str) -> Iterator[Hit]:
 def from_subdomains(domain: str, names: Iterable[str]) -> Iterator[Hit]:
     """Resolve operator-supplied (or wordlist) subdomains."""
     for name in names:
-        candidate = name if name.endswith(domain) else f"{name}.{domain}"
+        hint = str(name).strip().lower().rstrip(".").lstrip("*.")
+        if not hint:
+            continue
+        if hint == domain or hint.endswith("." + domain):
+            candidate = hint
+        else:
+            candidate = f"{hint}.{domain}"
         for ip in probe.resolve(candidate, "A")[:3]:
             yield ip, f"subdomain: {candidate}"
 
@@ -111,8 +132,8 @@ def from_shodan_internetdb(domain: str) -> Iterator[Hit]:
         if not isinstance(data, dict):
             continue
         for hostname in (data.get("hostnames") or [])[:20]:
-            hostname = str(hostname).lower()
-            if not hostname.endswith(domain):
+            hostname = _clean(str(hostname).lower(), domain)
+            if not hostname:
                 continue
             for resolved in probe.resolve(hostname, "A")[:3]:
                 if resolved != ip:
@@ -120,10 +141,12 @@ def from_shodan_internetdb(domain: str) -> Iterator[Hit]:
 
 
 DEFAULT_SOURCES: List[Source] = [
-    Source("dns", from_dns),
-    Source("mx", from_mx),
-    Source("ct", from_certificate_transparency),
-    Source("internetdb", from_shodan_internetdb),
+    Source("dns", from_dns, purpose="current IPv4 records"),
+    Source("aaaa", from_aaaa, purpose="current IPv6 records"),
+    Source("mx", from_mx, purpose="mail exchangers"),
+    Source("ct", from_certificate_transparency, purpose="crt.sh certificates"),
+    Source("internetdb", from_shodan_internetdb,
+           purpose="Shodan InternetDB sibling hosts"),
 ]
 
 
@@ -135,7 +158,9 @@ DEFAULT_SOURCES: List[Source] = [
 def discover(domain: str, sources: Iterable[Source] = (),
              subdomains: Iterable[str] = (),
              headers: dict | None = None,
-             progress=None) -> Dict[str, List[str]]:
+             progress=None,
+             max_hostnames: int = 300,
+             max_source_workers: int = 8) -> Dict[str, List[str]]:
     """Run every enabled source and return ``{ip: [details]}``.
 
     Duplicates are merged so one IP reached from three sources is remembered
@@ -154,42 +179,93 @@ def discover(domain: str, sources: Iterable[Source] = (),
     found: Dict[str, List[str]] = {}
     hostnames: List[Tuple[str, str]] = []
     blocked: List[str] = []
+    enabled = [source for source in chosen if source.enabled]
 
-    for source in chosen:
-        if not source.enabled:
-            continue
-        before = len(found)
-        try:
-            for value, detail in source.collect(domain):
-                # Sources may return a hostname instead of an address; resolving
-                # here keeps every source simple and puts DNS in one place.
-                if _looks_like_ip(value):
-                    if not is_probeable(value):
-                        # Never probe the operator's own network, however the
-                        # address was discovered.
-                        if value not in blocked:
-                            blocked.append(value)
-                        continue
-                    found.setdefault(value, []).append(f"{source.name}: {detail}")
-                else:
-                    hostnames.append((value, f"{source.name}: {detail}"))
-            if progress:
-                progress(source.name, len(found) - before, "")
-        except Exception as exc:  # noqa: BLE001 - one source must not kill the run
-            logger.warning("source %s failed: %s", source.name, exc)
-            if progress:
-                progress(source.name, len(found) - before, str(exc)[:80])
+    def _collect(source: Source) -> Tuple[str, Dict[str, List[str]],
+                                           List[Tuple[str, str]], List[str]]:
+        local_found: Dict[str, List[str]] = {}
+        local_hosts: List[Tuple[str, str]] = []
+        local_blocked: List[str] = []
+        for value, detail in source.collect(domain):
+            # Sources may return a hostname instead of an address; resolving
+            # here keeps every source simple and puts DNS in one place.
+            if _looks_like_ip(value):
+                if not is_probeable(value):
+                    # Never probe the operator's own network, however the
+                    # address was discovered.
+                    local_blocked.append(value)
+                    continue
+                local_found.setdefault(value, []).append(
+                    f"{source.name}: {detail}")
+            else:
+                local_hosts.append((value, f"{source.name}: {detail}"))
+        return source.name, local_found, local_hosts, local_blocked
 
-    # Resolve every hostname discovered above, in one pass.
-    for host, trail in _unique(hostnames):
-        for ip in probe.resolve(host, "A")[:3]:
-            if not _looks_like_ip(ip):
+    if enabled:
+        workers = min(max(1, max_source_workers), len(enabled))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {pool.submit(_collect, source): source for source in enabled}
+            for future in as_completed(futures):
+                source = futures[future]
+                try:
+                    name, local_found, local_hosts, local_blocked = future.result()
+                except Exception as exc:  # noqa: BLE001 - one source must not kill the run
+                    logger.warning("source %s failed: %s", source.name, exc)
+                    if progress:
+                        progress(source.name, 0, str(exc)[:80])
+                    continue
+                for ip, details in local_found.items():
+                    found.setdefault(ip, []).extend(details)
+                hostnames.extend(local_hosts)
+                for ip in local_blocked:
+                    if ip not in blocked:
+                        blocked.append(ip)
+                if progress:
+                    progress(name, len(local_found), "")
+
+    # Resolve every hostname discovered above. AAAA is included because an
+    # IPv6-only origin would otherwise be invisible. Resolution is concurrent:
+    # a passive index can return hundreds of names, and serial 5-second DNS
+    # timeouts would turn a useful scan into an apparent hang.
+    unique_hosts = _unique(hostnames)
+    if max_hostnames > 0:
+        unique_hosts = unique_hosts[:max_hostnames]
+
+    def _resolve(host: str, trail: str) -> Tuple[List[str], List[str]]:
+        addresses: List[str] = []
+        blocked_here: List[str] = []
+        for record_type in ("A", "AAAA"):
+            try:
+                answers = probe.resolve(host, record_type)[:3]
+            except Exception:  # noqa: BLE001 - one name must not stop the run
                 continue
-            if not is_probeable(ip):
-                if ip not in blocked:
-                    blocked.append(ip)
-                continue
-            found.setdefault(ip, []).append(trail)
+            for ip in answers:
+                if not _looks_like_ip(ip):
+                    continue
+                if not is_probeable(ip):
+                    blocked_here.append(ip)
+                    continue
+                addresses.append(ip)
+        return addresses, blocked_here
+
+    if unique_hosts:
+        workers = min(16, max(1, len(unique_hosts)))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {
+                pool.submit(_resolve, host, trail): (host, trail)
+                for host, trail in unique_hosts
+            }
+            for future in as_completed(futures):
+                _host, trail = futures[future]
+                try:
+                    addresses, blocked_here = future.result()
+                except Exception:  # noqa: BLE001
+                    continue
+                for ip in addresses:
+                    found.setdefault(ip, []).append(trail)
+                for ip in blocked_here:
+                    if ip not in blocked:
+                        blocked.append(ip)
 
     if blocked:
         logger.info("skipped %d non-routable address(es): %s",
@@ -210,31 +286,84 @@ def _unique(pairs: Iterable[Tuple[str, str]]) -> List[Tuple[str, str]]:
     return result
 
 
-def extended_sources(headers: dict) -> List[Source]:
-    """The advanced passive sources, wired to the baseline response headers.
+def extended_sources(headers: dict, credentials=None, body: str = "") -> List[Source]:
+    """The advanced passive sources, wired to the baseline response.
 
     They live here rather than in :data:`DEFAULT_SOURCES` because most of them
     make an outbound request to a third party, which should be a deliberate
     choice on a scan of a live target.
+
+    Keyed sources are included only when their credential is configured. A
+    missing key is not an error: the keyless sources remain a complete baseline.
+    """
+    from origintrace import sources as advanced
+    from origintrace.credentials import Credentials
+
+    creds = credentials or Credentials.from_env()
+    wired: List[Source] = []
+
+    for spec in advanced.PASSIVE_SOURCES:
+        if spec.name == "csp":
+            if headers:
+                wired.append(Source(
+                    "csp",
+                    lambda domain: advanced.from_csp(headers, domain),
+                    purpose=spec.purpose,
+                ))
+            continue
+        if spec.name == "headers":
+            if headers:
+                wired.append(Source(
+                    "headers",
+                    lambda domain: advanced.from_headers_generic(headers, domain),
+                    purpose=spec.purpose,
+                ))
+            continue
+        if spec.name == "html-ips":
+            if body:
+                wired.append(Source(
+                    "html-ips",
+                    lambda domain: advanced.from_ip_literals(body, domain),
+                    purpose=spec.purpose,
+                ))
+            continue
+
+        if spec.name == "urlscan":
+            key = creds.get("urlscan")
+            collector = (
+                lambda domain, key=key: advanced.from_urlscan(domain, key)
+            )
+        elif spec.requires:
+            if not creds.has(spec.requires):
+                continue
+            collector = (
+                lambda domain, fn=spec.collect,
+                key=creds.get(spec.requires): fn(domain, key)
+            )
+        else:
+            collector = spec.collect
+        wired.append(Source(
+            spec.name,
+            collector,
+            requires=spec.requires,
+            purpose=spec.purpose,
+        ))
+    return wired
+
+
+def source_catalog() -> List[Tuple[str, str, str]]:
+    """``(name, purpose, requires)`` for every source, including keyed ones.
+
+    Used by ``--list-sources`` so an operator can see the difference between
+    "this source found nothing" and "this source never ran".
     """
     from origintrace import sources as advanced
 
-    wired: List[Source] = []
-    for name, _purpose, collector in advanced.PASSIVE_SOURCES:
-        if collector is None:
-            continue
-        wired.append(Source(name, collector))
-
-    if headers:
-        wired.append(Source(
-            "csp",
-            lambda domain: advanced.from_csp(headers, domain),
-        ))
-        wired.append(Source(
-            "headers",
-            lambda domain: advanced.from_headers_generic(headers, domain),
-        ))
-    return wired
+    catalog = [(source.name, source.purpose, source.requires)
+               for source in DEFAULT_SOURCES]
+    for spec in advanced.PASSIVE_SOURCES:
+        catalog.append((spec.name, spec.purpose, spec.requires))
+    return catalog
 
 
 def _looks_like_ip(value: str) -> bool:

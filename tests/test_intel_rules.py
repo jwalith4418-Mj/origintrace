@@ -131,3 +131,31 @@ def test_json_serialisation_is_safe_for_bytes():
                details={"raw": b"\x00\xff", "path": Path("/tmp/x")})
     payload = json.dumps(item.to_dict())
     assert "raw" in payload
+
+
+def test_rule_probe_is_not_confirmed_without_a_soft_404_baseline(monkeypatch):
+    class FakeResponse:
+        status_code = 200
+        text = "secret"
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def request(self, *args, **kwargs):
+            return FakeResponse()
+
+    monkeypatch.setattr("httpx.Client", FakeClient)
+    monkeypatch.setattr(rules, "_soft_404", lambda *a, **k: "")
+
+    rule = rules.Rule(name="env", probes=[rules.ProbeSpec(path="/.env")])
+    findings = rules.probe_rules(rule, "https://example.com")
+
+    assert len(findings) == 1
+    assert findings[0].confirmed is False

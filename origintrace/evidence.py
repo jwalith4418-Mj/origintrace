@@ -44,10 +44,10 @@ from origintrace.models import (
 WEIGHTS: Dict[EvidenceKind, float] = {
     # ── identity ────────────────────────────────────────────────────────────
     EvidenceKind.TLS_EXACT_SAN: 0.92,
-    EvidenceKind.TLS_SAN_MATCH: 0.80,
     EvidenceKind.TLS_WILDCARD_SAN: 0.55,
     EvidenceKind.TLS_CERT_REUSED: 0.45,
     EvidenceKind.TLS_JARM_MATCH: 0.60,
+    EvidenceKind.TLS_STACK_MATCH: 0.35,
     # ── behaviour ───────────────────────────────────────────────────────────
     EvidenceKind.VHOST_IDENTICAL: 0.75,
     EvidenceKind.CONTENT_SIMILAR: 0.50,
@@ -104,13 +104,13 @@ def _flatten(candidate: Candidate) -> Tuple[List[float], List[float], List[str]]
     reasons: List[str] = []
 
     for item in candidate.evidence:
-        if item.kind not in WEIGHTS:
+        if item.kind not in WEIGHTS and not item.weight:
             # A module used a kind that has no declared weight. Treating it as
             # zero silently is worse than saying so, so it becomes a reason.
             reasons.append(f"{item.kind.value}: unweighted observation ignored")
             continue
 
-        declared = WEIGHTS[item.kind]
+        declared = item.effective_weight
         # The observation's own confidence modulates the declared weight; a
         # module may not inflate a weight beyond what the table allows.
         magnitude = declared * item.confidence
@@ -145,8 +145,11 @@ def classify(candidate: Candidate, score: float) -> OriginType:
         # exposed origin is the classic false positive.
         if candidate.is_waf or candidate.has(EvidenceKind.BEHIND_WAF):
             return OriginType.PROTECTED_ORIGIN
-        if candidate.has(EvidenceKind.SHARED_HOSTING) and score < 0.80:
-            return OriginType.SHADOW_ORIGIN
+        if candidate.has(EvidenceKind.SHARED_HOSTING):
+            if score < 0.80:
+                return OriginType.SHADOW_ORIGIN
+            if candidate.hosting_type == "hosting":
+                return OriginType.HOSTING_ORIGIN
         return OriginType.EXPOSED_ORIGIN
 
     if score >= REJECT_THRESHOLD:

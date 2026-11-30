@@ -62,11 +62,11 @@ class EvidenceKind(str, Enum):
     """
 
     # Identity: the candidate demonstrably serves the target.
-    TLS_SAN_MATCH = "tls_san_match"
     TLS_EXACT_SAN = "tls_exact_san"
     TLS_WILDCARD_SAN = "tls_wildcard_san"
     TLS_CERT_REUSED = "tls_cert_reused"
     TLS_JARM_MATCH = "tls_jarm_match"
+    TLS_STACK_MATCH = "tls_stack_match"
 
     # Behaviour: the candidate responds like the real site to a bare vhost.
     VHOST_IDENTICAL = "vhost_identical"
@@ -117,6 +117,10 @@ class Evidence:
     ``details`` is free-form and ends up in the JSON report; put the concrete
     values there (the SAN that matched, the similarity score, the JARM hash) so
     a reader can reproduce the conclusion without rerunning the tool.
+
+    ``weight`` is an optional override. The normal value is ``0``, which means
+    "use the declared weight for this kind" so the scoring table stays the single
+    source of truth.
     """
 
     kind: EvidenceKind
@@ -141,21 +145,31 @@ class Evidence:
         return self.kind in NEGATIVE_KINDS
 
     @property
+    def effective_weight(self) -> float:
+        """The weight used by the scorer: explicit override or declared default."""
+        if self.weight:
+            return self.weight
+        from origintrace.evidence import WEIGHTS
+
+        return WEIGHTS.get(self.kind, 0.0)
+
+    @property
     def score(self) -> float:
         """Signed contribution to a candidate's score.
 
-        A positive observation contributes ``weight * confidence``; a negative
-        one contributes the same magnitude, subtracted. Keeping the sign here
-        (rather than in the scorer) means every consumer agrees on the meaning.
+        A positive observation contributes ``effective_weight * confidence``; a
+        negative one contributes the same magnitude, subtracted. Keeping the sign
+        here (rather than in the scorer) means every consumer agrees on the
+        meaning.
         """
-        magnitude = self.weight * self.confidence
+        magnitude = self.effective_weight * self.confidence
         return -magnitude if self.negative else magnitude
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "kind": self.kind.value,
             "source": self.source,
-            "weight": round(self.weight, 4),
+            "weight": round(self.effective_weight, 4),
             "confidence": round(self.confidence, 4),
             "score": round(self.score, 4),
             "negative": self.negative,
@@ -178,6 +192,8 @@ class Candidate:
     waf_name: str = ""
     asn: str = ""
     as_org: str = ""
+    hosting_type: str = ""
+    scheme: str = ""
 
     #: Human-readable trail of how this IP was found (source: detail).
     discovered_by: List[str] = field(default_factory=list)
@@ -210,6 +226,8 @@ class Candidate:
             "waf_name": self.waf_name,
             "asn": self.asn,
             "as_org": self.as_org,
+            "hosting_type": self.hosting_type,
+            "scheme": self.scheme,
             "title": self.title,
             "status_code": self.status_code,
             "discovered_by": list(self.discovered_by),
@@ -295,6 +313,8 @@ class ScanContext:
     baseline_headers: Dict[str, str] = field(default_factory=dict)
     baseline_favicon: str = ""
     baseline_body_hash: str = ""
+    baseline_hfp: str = ""
+    baseline_cert_sha256: str = ""
 
     candidates: Dict[str, Candidate] = field(default_factory=dict)
     verdicts: List[Verdict] = field(default_factory=list)
@@ -360,6 +380,8 @@ class ScanContext:
                 "title": self.baseline_title,
                 "status": self.baseline_status,
                 "favicon": self.baseline_favicon,
+                "header_fingerprint": self.baseline_hfp,
+                "certificate_sha256": self.baseline_cert_sha256,
             },
             "stats": dict(self.stats),
             "warnings": list(self.warnings),

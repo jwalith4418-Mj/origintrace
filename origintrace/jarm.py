@@ -237,9 +237,9 @@ class JarmResult:
         }
 
 
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+# ══════════════════════════════════════════════════════════════════════════════
 #  Byte-level packet construction
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+# ══════════════════════════════════════════════════════════════════════════════
 
 
 def _extension(kind: int, payload: bytes) -> bytes:
@@ -292,7 +292,7 @@ def build_client_hello(tls_version: str, cipher_list: str, order: str,
                        server_name: str = "") -> bytes:
     """Assemble a complete TLS ``ClientHello`` record.
 
-    Layout follows RFC 8446 Â§4.1.2 down to the length fields, because a server
+    Layout follows RFC 8446 §4.1.2 down to the length fields, because a server
     parses it strictly: one wrong length and the probe measures a parse error
     instead of a stack choice.
 
@@ -374,9 +374,9 @@ def build_client_hello(tls_version: str, cipher_list: str, order: str,
     return b"\x16" + VERSIONS["1.0"] + struct.pack("!H", len(handshake)) + handshake
 
 
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+# ══════════════════════════════════════════════════════════════════════════════
 #  Probing
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+# ══════════════════════════════════════════════════════════════════════════════
 
 
 def _send_and_read(host: str, port: int, packet: bytes, timeout: float) -> bytes:
@@ -447,9 +447,16 @@ def parse_server_hello(response: bytes) -> Tuple[str, str, bytes]:
     return version_hex, cipher_hex, alpn_blob
 
 
-def fingerprint(host: str, port: int = 443, timeout: float = 8.0) -> JarmResult:
-    """Run the ten JARM probes and hash the answers."""
+def fingerprint(host: str, port: int = 443, timeout: float = 8.0,
+                server_name: str = "") -> JarmResult:
+    """Run the ten JARM probes and hash the answers.
+
+    ``host`` is the address to connect to; ``server_name`` is the SNI value. They
+    differ when fingerprinting a candidate IP for a named target: the baseline
+    and the candidate must send the same SNI or they are not comparable.
+    """
     result = JarmResult(host=host, port=port)
+    sni = server_name or host
 
     answers: List[str] = []
     alpn_blobs: List[bytes] = []
@@ -468,7 +475,7 @@ def fingerprint(host: str, port: int = 443, timeout: float = 8.0) -> JarmResult:
         packet = build_client_hello(effective_version, ciphers, order,
                                     alpn=alpn_names,
                                     groups=groups or ALL_GROUPS,
-                                    server_name=host)
+                                    server_name=sni)
         response = _send_and_read(host, port, packet, timeout)
         version_hex, cipher_hex, alpn_blob = parse_server_hello(response)
 

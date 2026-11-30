@@ -7,12 +7,12 @@
 **Find the server behind a CDN — and know why you believe it.**
 
 [![CI](https://github.com/vulnquest58/origintrace/actions/workflows/ci.yml/badge.svg)](https://github.com/vulnquest58/origintrace/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/vulnquest58/origintrace?style=flat-square)](https://github.com/vulnquest58/origintrace/releases/tag/v1.0.0)
-[![Tests](https://img.shields.io/badge/tests-156%20passing-4de4a4?style=flat-square)](tests)
+[![Release](https://img.shields.io/github/v/release/vulnquest58/origintrace?style=flat-square)](https://github.com/vulnquest58/origintrace/releases/latest)
+[![Tests](https://img.shields.io/badge/tests-196%20passing-4de4a4?style=flat-square)](tests)
 [![Python](https://img.shields.io/badge/python-3.9%2B-45e3ff?style=flat-square)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-MIT-8d6bff?style=flat-square)](LICENSE)
 [![Dependencies](https://img.shields.io/badge/runtime%20deps-3-ffc557?style=flat-square)](pyproject.toml)
-[![API keys](https://img.shields.io/badge/API%20keys-none-4de4a4?style=flat-square)](#datasets)
+[![API keys](https://img.shields.io/badge/API%20keys-optional-45e3ff?style=flat-square)](#passive-discovery)
 [![Contributions](https://img.shields.io/badge/contributions-welcome-4de4a4?style=flat-square)](CONTRIBUTING.md)
 
 </div>
@@ -26,7 +26,7 @@ has to be backed by named, weighted evidence**, and the tool shows its work.
 ```
   target    example.com
   baseline  200 · Example Domain
-  found     2 address(es), 2 behind a CDN
+  found     49 address(es), 41 behind a CDN
 
   ORIGIN  not identified
           candidates found but none matched strongly enough to call an origin
@@ -45,7 +45,7 @@ site?"* — which is precisely where false positives come from.
 | Failure mode | What most tools do | What origintrace does |
 | :--- | :--- | :--- |
 | **Catch-all vhost**<br>A server answering *any* hostname with the real page | Reports it as the origin | Probes a canary hostname; a match **disqualifies** the candidate |
-| **CDN edge node**<br>The proxy itself matching on content | Reports the CDN IP | Classifies against **3,131 CIDR ranges** first, then never probes an edge |
+| **CDN edge node**<br>The proxy itself matching on content | Reports the CDN IP | Classifies against **3,133 CIDR ranges** first, then never probes an edge |
 | **Parked / mirror page**<br>Looks similar, is not the site | Scores it as a match | Blended sequence + token similarity, threshold tuned on real pages |
 
 ---
@@ -53,7 +53,7 @@ site?"* — which is precisely where false positives come from.
 ## Install
 
 Download the wheel or source archive from the
-[v1.0.0 release](https://github.com/vulnquest58/origintrace/releases/tag/v1.0.0),
+[latest release](https://github.com/vulnquest58/origintrace/releases/latest),
 or install from a checkout:
 
 ```bash
@@ -63,11 +63,12 @@ pip install -e ".[dev]"    # development
 
 Python 3.9+, three runtime dependencies (`httpx`, `dnspython`, `PyYAML`).
 Datasets and the YAML rule library ship **inside** the package, so an installed
-copy works offline and needs **no API keys**.
+copy works offline and needs **no API keys**. Optional keys unlock additional
+passive indexes; without them the keyless sources still run.
 
 ```console
 $ origintrace --datasets
-cdn_networks     3131
+cdn_networks     3133
 waf_signatures   45
 hosting_asns     66
 ```
@@ -80,7 +81,7 @@ hosting_asns     66
 origintrace iana.org
 ```
 
-<img src="docs/images/terminal-verdict.png" alt="verdict for iana.org: EXPOSED_ORIGIN at 192.0.43.8 with confidence 100 out of 100" width="820">
+<img src="docs/images/terminal-verdict.png" alt="origintrace verdict showing an exposed origin candidate and its weighted evidence" width="820">
 
 Every line under the verdict is a signal with its contribution. Nothing is a
 black box: `tls_exact_san` weighs 0.92 because a public CA issued a certificate
@@ -92,9 +93,9 @@ for that exact name to whoever controls that IP.
 origintrace cloudflare.com
 ```
 
-<img src="docs/images/terminal-no-origin.png" alt="cloudflare.com returns no origin: all nine candidates are classified as CDN edges" width="820">
+<img src="docs/images/terminal-no-origin.png" alt="origintrace returns no origin because every candidate is classified as a CDN edge" width="820">
 
-Nine addresses found, all classified as Cloudflare edge nodes, **no origin
+All discovered addresses are classified as CDN edge nodes, **no origin
 claimed**. This is the behaviour that matters — the tool refuses to guess.
 
 ---
@@ -112,7 +113,7 @@ origintrace --explain 203.0.113.9 -d example.com
 ```
 
 <details>
-<summary><b>All 22 flags</b></summary>
+<summary><b>All 26 flags</b></summary>
 
 | Flag | Meaning |
 | :--- | :--- |
@@ -130,8 +131,12 @@ origintrace --explain 203.0.113.9 -d example.com
 | `--no-tls` | skip certificate identity checks |
 | `--no-tlsfp` | skip TLS stack fingerprint comparison |
 | `--no-favicon` | skip favicon comparison |
+| `--no-asn` | skip ASN/hosting enrichment through Team Cymru DNS |
 | `--timeout N` | per-request timeout (default 8s) |
 | `--max N` | cap candidates to validate (default 40) |
+| `--max-hosts N` | cap hostnames collected from passive sources (default 300) |
+| `--workers N` | concurrent candidate validations (default 6) |
+| `--list-sources` | print every passive source and exit |
 | `--rules` | detect the stack from the rule library |
 | `--probe-rules` | **send** the rules' probe paths (off by default) |
 | `--datasets` | print dataset counts |
@@ -149,7 +154,7 @@ moment it lands instead of waiting for the slowest one.
 $ origintrace iana.org --extended --hints --progress
   [baseline    ] fetching https://iana.org/
   [baseline    ] 301 · 301 Moved Permanently
-  [discovery   ] 15 sources (10 advanced)
+  [discovery   ] 28 sources (22 advanced)
   [source:dns  ] 1 new address(es)
   [source:mx   ] 2 new address(es)
   ...
@@ -173,17 +178,17 @@ Exact counts vary with DNS answers and upstream source availability.
    │ baseline │──▶│ discovery │──▶│classification│──▶│ validation │──▶│ scoring │
    └──────────┘   └───────────┘   └──────────────┘   └────────────┘   └─────────┘
         │              │                  │                  │              │
-   public page    up to 15          CDN / WAF /        cert SAN,      saturating
-   = reference    passive sources,  hosting lookup     vhost, canary, evidence
-   for compare    no target traffic (skip edges)       favicon, JARM  → verdict
+   public page    up to 31          CDN lookup         cert SAN,      saturating
+   = reference    passive sources,  (skip edges)       ASN, WAF,      evidence
+   for compare    no target traffic                     vhost, JARM    → verdict
 ```
 
 | Stage | What happens | Why it is ordered this way |
 | :--- | :--- | :--- |
 | **Baseline** | Fetch the public page | Without a reference, there is nothing to compare against — comparing against nothing is how a parking page gets reported as an origin |
-| **Discovery** | Up to 15 passive sources, zero packets to the target | Keeps the scan quiet and inside programs that forbid active scanning of ancillary hosts |
-| **Classification** | CDN / WAF / hosting lookup | A Cloudflare edge never needs a vhost probe; skipping it saves most of the runtime |
-| **Validation** | Per candidate, in order of signal strength | Each check answers one narrow question and returns *evidence*, not a boolean |
+| **Discovery** | Up to 31 passive sources (27 keyless), zero packets to the target | Keeps the scan quiet and inside programs that forbid active scanning of ancillary hosts |
+| **Classification** | CDN lookup and candidate prioritisation | A Cloudflare edge never needs a vhost probe; skipping it saves most of the runtime |
+| **Validation** | Per candidate: ASN/hosting, certificate, vhost/WAF, favicon, TLS/JARM | Each check answers one narrow question and returns *evidence*, not a boolean |
 | **Scoring** | Saturating combination → verdict | Scoring reads evidence, so it must run last |
 
 ---
@@ -222,7 +227,7 @@ absence of proof" — it is *disproof*, worth `0.85`, and the report says so.
 | `PROTECTED_ORIGIN` | Serves the site but is still behind a WAF |
 | `SHADOW_ORIGIN` | Serves the site but is shared hosting (`score < 0.80`) |
 | `EDGE_NODE` | A CDN address — the thing you are trying to bypass |
-| `HOSTING_ORIGIN` | Confirmed hosting provider |
+| `HOSTING_ORIGIN` | Confirmed origin on a shared hosting provider (`score >= 0.80`) |
 | `UNCERTAIN` | Some evidence, below the `0.60` threshold |
 | `REJECTED` | Disqualified: unreachable, catch-all, or a default page |
 
@@ -236,21 +241,23 @@ Full reasoning for every weight is in [`docs/EVIDENCE-MODEL.md`](docs/EVIDENCE-M
 
 | Source | What it leaks | Flag |
 | :--- | :--- | :--- |
-| DNS `A` | the reference point | always |
-| `MX` | mail servers, which rarely sit behind a CDN | always |
+| DNS `A` / `AAAA` | current address records, the reference point | always |
+| `MX`, `NS`, `SOA`, `SRV` | mail and service infrastructure that often bypasses the CDN | always / `--extended` |
+| `CNAME` chain | the hostname the target is really served by | `--extended` |
 | Certificate Transparency | hostnames that were issued certificates | always |
+| Cert Spotter | a second certificate-transparency index | `--extended` |
 | Shodan InternetDB | sibling hostnames on the same address | always |
 | Subdomain hints | `direct`, `origin`, `staging`, `internal`, … | `--hints` |
-| **SPF** | `ip4:` / `a:` / `include:` entries name mail infrastructure | `--extended` |
-| **DMARC** | `rua=` / `ruf=` reporting hosts | `--extended` |
-| **TXT verification** | hosts that claimed the domain | `--extended` |
-| **robots.txt** | admin and staging hosts listed by name | `--extended` |
-| **sitemap.xml** | hosts the marketing site never links to | `--extended` |
-| **Content-Security-Policy** | every origin the page may talk to | `--extended` |
-| **Generic header scan** | any header embedding a hostname under the domain | `--extended` |
+| **SPF / DMARC** | `ip4:` / `a:` / `include:` and reporting hosts | `--extended` |
+| **TXT verification** | hosts that claimed the domain, plus embedded IPs | `--extended` |
+| **robots.txt / sitemap.xml** | admin, staging, and marketing hosts | `--extended` |
+| **CSP / generic headers** | origins the page talks to, and hostnames in any header | `--extended` |
+| **HTML IP literals** | addresses already present in the baseline page | `--extended` |
 | **Certificate SAN expansion** | siblings on the site's own certificate | `--extended` |
-| **Reverse-IP** | other hostnames on the same address | `--extended` |
-| **Wayback Machine** | hostnames from before the CDN existed | `--extended` |
+| **urlscan / HackerTarget / RapidDNS** | public observations and DNS indexes | `--extended` |
+| **subdomain.center / ThreatMiner** | aggregated subdomain and passive-DNS feeds | `--extended` |
+| **Reverse-IP / Wayback** | neighbours on the same address and pre-CDN hostnames | `--extended` |
+| **SecurityTrails / VirusTotal / Shodan / OTX** | larger commercial indexes when a key is present | `--extended` |
 
 ### Active validation — one `GET /` per candidate
 
@@ -300,7 +307,8 @@ $ origintrace iana.org --jarm
 > form, but the packets are built here rather than replayed from the reference
 > implementation. Fingerprints **discriminate stacks correctly**; they are
 > **not comparable** with values in public JARM databases. The weight
-> (`TLS_JARM_MATCH`, `0.45`) reflects a corroborating signal, not proof.
+> (`TLS_JARM_MATCH`, `0.60`) reflects a strong but non-proof signal. A single
+> ordinary handshake uses the separate, cheaper `TLS_STACK_MATCH` (`0.35`).
 
 Measured against live hosts:
 
@@ -348,6 +356,8 @@ router's `200 OK` becomes a finding.
   origin servers routinely present expired or self-signed certificates and the
   SAN entries are still the strongest identity signal available. The certificate
   is read and **not trusted**.
+- ASN enrichment sends candidate IPs to Team Cymru's public DNS service; use
+  `--no-asn` to keep the scan between you and your resolver.
 - The tool will not police your scope — **you** are responsible for holding
   authorisation. The scope reminder prints on every run and cannot be suppressed.
 
@@ -357,9 +367,9 @@ router's `200 OK` becomes a finding.
 
 | Dataset | Entries | Source |
 | :--- | ---: | :--- |
-| CDN CIDR ranges | 3,131 networks / 15 providers | published provider ranges |
+| CDN CIDR ranges | 3,133 networks / 15 providers | published provider ranges |
 | WAF signatures | 45 vendors | header names, header **values**, cookies, body markers |
-| Hosting ASNs | 66 providers | shared-hosting / cloud ASNs |
+| Hosting ASNs | 66 providers | shared-hosting / cloud ASNs; live ASN lookup via Team Cymru DNS |
 
 Two WAF files ship: `waf_signatures.json` matches header *names*;
 `waf_signatures_extra.json` layers header *value* rules on top, because most
@@ -374,18 +384,18 @@ provenance of every added rule obvious.
 pytest
 ```
 
-**156 tests, all offline.** The network is faked at the module boundary, so the
+**196 tests, all offline.** The network is faked at the module boundary, so the
 suite proves *decision logic* rather than your internet connection — and the
 weights are pinned, so an accidental change to the scoring model fails the build.
 
 | Area | Tests | What is pinned |
 | :--- | ---: | :--- |
-| Evidence & scoring | 14 | saturation bounds, thresholds, disqualifiers, order independence |
-| Certificate parsing | 18 | SAN extraction, wildcard coverage, the `getpeercert()` trap |
-| JARM | 19 | packet lengths, mandatory 1.3 extensions, ServerHello parsing |
-| Pipeline | 22 | stage order, CDN skip, failure handling, report formats |
-| Sources & safety | 31 | SPF/CSP/robots parsing, non-routable guard |
-| WAF coverage | 20 | 20 vendors, 6 CDN ranges |
+| Evidence & scoring | 16 | saturation bounds, thresholds, disqualifiers, order independence |
+| Certificate parsing | 19 | SAN extraction, wildcard coverage, the `getpeercert()` trap |
+| JARM | 20 | packet lengths, mandatory 1.3 extensions, ServerHello parsing |
+| Pipeline & CLI | 43 | stage order, CDN skip, baseline comparisons, report formats, flags |
+| Sources & safety | 50 | passive parsers, keyed credentials, ASN lookup, non-routable guard |
+| WAF & rules | 48 | 20 vendors, 6 CDN ranges, rule-library detection |
 
 ---
 
@@ -408,8 +418,8 @@ origintrace/
 ├── cli.py         argument parsing
 ├── data/          shipped datasets
 └── rules/         25 YAML rules
-tests/             156 offline tests
-docs/              architecture, evidence model, and launch kit
+tests/             196 offline tests
+docs/              architecture, evidence model, troubleshooting, and launch kit
 ```
 
 ---
@@ -421,7 +431,7 @@ docs/              architecture, evidence model, and launch kit
   of inventing one.
 - **JARM is not byte-compatible** with the reference implementation — see above.
 - **No live test against a target with a genuinely leaked origin.** Those require
-  a target you are authorised on; the logic is pinned by 156 offline tests and
+  a target you are authorised on; the logic is pinned by 196 offline tests and
   validated against hosts that *do* and *do not* leak.
 - **Wildcard DNS** targets resolve everything to one address, and `--max` caps
   the work but cannot tell which candidate is real.
@@ -435,6 +445,8 @@ researchers, OSINT practitioners, technical writers, dataset curators, and
 independent testers.
 
 - Start with the [contributor welcome issue](https://github.com/vulnquest58/origintrace/issues/3).
+- Read the [Troubleshooting Guide](docs/TROUBLESHOOTING.md) for DNS, proxy,
+  CDN-classification, and no-origin diagnostics.
 - Read [`CONTRIBUTING.md`](CONTRIBUTING.md) for setup, source rules, dataset
   provenance, evidence-weight changes, and pull request expectations.
 - Follow the [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
@@ -445,7 +457,7 @@ independent testers.
   or join the [launch discussion](https://github.com/vulnquest58/origintrace/discussions/10).
 - Browse the [good first issues](https://github.com/vulnquest58/origintrace/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
   and [help wanted issues](https://github.com/vulnquest58/origintrace/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22).
-- Share the [v1.0.0 release](https://github.com/vulnquest58/origintrace/releases/tag/v1.0.0)
+- Share the [latest release](https://github.com/vulnquest58/origintrace/releases/latest)
   with your team or community.
 - Use the [community launch kit](docs/launch-kit.md) when sharing the project;
   it contains accurate descriptions and claim guardrails.

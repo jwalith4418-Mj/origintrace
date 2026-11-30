@@ -53,6 +53,7 @@ class Response:
     status: int = 0
     headers: Dict[str, str] = field(default_factory=dict)
     body: str = ""
+    content: bytes = b""
     error: str = ""
     elapsed_ms: int = 0
 
@@ -125,9 +126,19 @@ def _normalise_title(raw: str) -> str:
     return re.sub(r"\s+", " ", text).strip()[:200]
 
 
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+# ══════════════════════════════════════════════════════════════════════════════
 #  Fetching
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+def _connect_url(parsed, connect_ip: str) -> str:
+    """Build a URL that connects to ``connect_ip`` while preserving path/query."""
+    host = f"[{connect_ip}]" if ":" in connect_ip else connect_ip
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+    return f"{parsed.scheme}://{host}:{port}{path}"
 
 
 def fetch(
@@ -181,14 +192,13 @@ def fetch(
             # httpx has no public "connect to this IP" switch, so the socket is
             # bound by rewriting the URL to the IP and keeping Host + SNI.
             if connect_ip:
-                request.url = httpx.URL(
-                    f"{parsed.scheme}://{connect_ip}:{parsed.port or (443 if parsed.scheme == 'https' else 80)}{parsed.path or '/'}"
-                )
+                request.url = httpx.URL(_connect_url(parsed, connect_ip))
                 request.headers["Host"] = host_header or host
             started = _now_ms()
             raw = client.send(request, stream=False)
             response.status = raw.status_code
             response.headers = {k: v for k, v in raw.headers.items()}
+            response.content = raw.content[:MAX_BODY]
             response.body = raw.text[:MAX_BODY]
             response.elapsed_ms = _now_ms() - started
     except Exception as exc:  # noqa: BLE001 - every failure is data here
@@ -218,9 +228,9 @@ def baseline(target: str, timeout: float = 10.0) -> Response:
     return fetch(target, timeout=timeout, verify_tls=False)
 
 
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+# ══════════════════════════════════════════════════════════════════════════════
 #  TLS
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+# ══════════════════════════════════════════════════════════════════════════════
 
 
 @dataclass
@@ -388,9 +398,9 @@ def _covers(pattern: str, host: str) -> bool:
     return False
 
 
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+# ══════════════════════════════════════════════════════════════════════════════
 #  DNS
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+# ══════════════════════════════════════════════════════════════════════════════
 
 
 def resolve(host: str, record: str = "A") -> List[str]:
@@ -400,10 +410,48 @@ def resolve(host: str, record: str = "A") -> List[str]:
     except ImportError:
         return []
     try:
-        answers = dns.resolver.resolve(host, record, lifetime=5)
+        answers = dns.resolver.resolve(host, record, lifetime=2.5)
         return [str(item).strip() for item in answers]
     except Exception:  # noqa: BLE001 - NXDOMAIN and timeouts are both "none"
         return []
+
+
+def asn_lookup(ip: str, timeout: float = 2.5) -> Dict[str, str]:
+    """Look up the announcing ASN through Team Cymru's DNS service.
+
+    Returns ``{}`` on any failure. The lookup is passive and uses the resolver
+    already required for discovery; it never connects to the candidate.
+    """
+    try:
+        import ipaddress
+
+        import dns.resolver
+    except ImportError:
+        return {}
+
+    try:
+        address = ipaddress.ip_address(ip)
+        if address.version == 4:
+            query = ".".join(reversed(str(address).split(".")))
+            query += ".origin.asn.cymru.com"
+        else:
+            nibbles = address.exploded.replace(":", "")
+            query = ".".join(reversed(nibbles)) + ".origin6.asn.cymru.com"
+        answers = dns.resolver.resolve(query, "TXT", lifetime=timeout)
+        text = str(answers[0]).strip().strip('"')
+    except Exception:  # noqa: BLE001 - lookup is best-effort enrichment
+        return {}
+
+    fields = [part.strip() for part in text.split("|")]
+    asn = fields[0].split()[0] if fields and fields[0] else ""
+    if not asn.isdigit():
+        return {}
+    return {
+        "asn": f"AS{asn}",
+        "prefix": fields[1] if len(fields) > 1 else "",
+        "country": fields[2] if len(fields) > 2 else "",
+        "registry": fields[3] if len(fields) > 3 else "",
+    }
 
 
 def cname_chain(host: str, limit: int = 6) -> List[str]:

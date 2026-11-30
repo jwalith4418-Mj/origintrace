@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
+from origintrace import __version__
 from origintrace.models import Finding
 
 logger = logging.getLogger("origintrace.rules")
@@ -235,39 +236,43 @@ def probe_rules(rule: Rule, base_url: str, timeout: float = 6.0,
 
     soft = _soft_404(base, timeout)
 
-    for spec in rule.probes[:max_paths]:
-        url = f"{base}{spec.path}"
-        try:
-            with httpx.Client(timeout=timeout, verify=False, trust_env=False,
-                              follow_redirects=False) as client:
-                response = client.request(
-                    spec.method, url,
-                    headers={"User-Agent": "origintrace/1.0", **spec.headers},
-                    content=spec.body.encode() if spec.body else None,
-                )
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("probe failed %s: %s", url, exc)
-            continue
+    try:
+        with httpx.Client(timeout=timeout, verify=False, trust_env=False,
+                          follow_redirects=False) as client:
+            for spec in rule.probes[:max_paths]:
+                url = f"{base}{spec.path}"
+                try:
+                    response = client.request(
+                        spec.method, url,
+                        headers={"User-Agent": f"origintrace/{__version__}",
+                                 **spec.headers},
+                        content=spec.body.encode() if spec.body else None,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("probe failed %s: %s", url, exc)
+                    continue
 
-        expected = spec.expected_status or [200]
-        matched = response.status_code in expected
-        body = response.text[:4096]
-        confirmed = matched and not _resembles(soft, body)
+                expected = spec.expected_status or [200]
+                matched = response.status_code in expected
+                body = response.text[:4096]
+                confirmed = matched and bool(soft) and not _resembles(soft, body)
 
-        if not matched and not confirmed:
-            continue
+                if not matched and not confirmed:
+                    continue
 
-        findings.append(Finding(
-            rule=rule.name,
-            path=spec.path,
-            method=spec.method,
-            risk=spec.risk,
-            description=spec.description,
-            tags=list(spec.tags),
-            status_code=response.status_code,
-            evidence=body[:200],
-            confirmed=confirmed,
-        ))
+                findings.append(Finding(
+                    rule=rule.name,
+                    path=spec.path,
+                    method=spec.method,
+                    risk=spec.risk,
+                    description=spec.description,
+                    tags=list(spec.tags),
+                    status_code=response.status_code,
+                    evidence=body[:200],
+                    confirmed=confirmed,
+                ))
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("probe client failed: %s", exc)
 
     return findings
 

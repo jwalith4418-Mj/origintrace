@@ -24,7 +24,8 @@ baseline ──> discovery ──> classification ──> validation ──> sco
 | `baseline_body_hash` | validation | detects "identical" without keeping the body twice |
 | `_baseline_body` (attribute) | validation | similarity needs the text |
 | `baseline_favicon` | validation | favicon hash is the most portable signal |
-| `stats["baseline_hfp"]` | validation | header shape, volatile values stripped |
+| `baseline_hfp` | validation | header shape, volatile values stripped |
+| `baseline_cert_sha256` | validation | recognises an undisclosed CDN edge by certificate reuse |
 
 A failed baseline is **not** fatal. It becomes a warning and the run continues
 with weaker signals; reporting nothing would hide a real origin behind a flaky
@@ -41,13 +42,17 @@ No packets are sent to the target here. Sources are plain callables returning
 
 | Source | What it asks | Failure behaviour |
 |---|---|---|
-| `dns` | current A records | empty list |
+| `dns`, `aaaa` | current address records | empty list |
 | `mx` | mail exchangers, which usually bypass the CDN | empty list |
 | `ct` | crt.sh for hostnames under the target | empty list |
 | `internetdb` | Shodan InternetDB for *sibling* hostnames on the same IPs | empty list |
+| extended DNS | SPF, DMARC, TXT, NS, SOA, CNAME, SRV, and header/HTML literals | empty list |
+| passive indexes | Cert Spotter, urlscan, HackerTarget, RapidDNS, subdomain.center, ThreatMiner, Wayback | empty list |
+| keyed indexes | SecurityTrails, VirusTotal, Shodan DNS, OTX | skipped when no key |
 
-Sources fail independently. One dead API adds a warning and the scan continues;
-that is tested explicitly (`test_pipeline.py`).
+Sources run concurrently, fail independently, and are bounded by
+`max_hostnames`; one dead API adds a warning and the scan continues. That is
+tested explicitly (`test_pipeline.py`).
 
 `httpx.Client(trust_env=False)` is mandatory here — an operator behind a
 corporate proxy would otherwise receive the proxy's answer for every host and
@@ -55,32 +60,38 @@ report the proxy's IP as an origin.
 
 ## Stage 3 — classification
 
-`intel.cdn_owner()` against 3,131 CIDR ranges. The result is stamped on the
+`intel.cdn_owner()` against 3,133 CIDR ranges. The result is stamped on the
 candidate and **edge nodes are never probed**: a CDN answers for thousands of
 sites, so a content match there is meaningless and the request is wasted. This is
 the single biggest runtime saving on a CDN-protected target.
 
-WAF and hosting lookup happen here too, so the classifier can distinguish an
-exposed origin from a protected one later.
-
 ## Stage 4 — validation
 
-Per candidate, in descending order of signal strength:
+Per candidate, in this order (cheap context first, then short-circuiting checks):
 
-1. **Certificate identity** — `probe.certificate()` reads the SAN list. TLS
+1. **ASN / hosting context** — `probe.asn_lookup()` queries Team Cymru's public
+   DNS service for the announcing ASN. Known cloud and hosting ASNs add
+   `SHARED_HOSTING` evidence, with higher confidence for multi-tenant hosting
+   than for cloud ranges. `--no-asn` disables the lookup.
+2. **Certificate identity** — `probe.certificate()` reads the SAN list. TLS
    verification is off (`CERT_NONE`) because origin servers commonly present
    expired or self-signed certificates; the *contents* are still authoritative
    about which names the server serves. This is documented at the call site, not
    hidden.
-2. **Vhost behaviour** — `probe.probe_vhost()` connects to the IP while sending
+3. **Vhost behaviour** — `probe.probe_vhost()` connects to the IP while sending
    `Host: target` and SNI for the target. Three outcomes:
    * challenge page → `CHALLENGE_PAGE`, stop (we never reached the site)
    * catch-all → `CATCH_ALL_VHOST`, stop (similarity is meaningless)
-   * otherwise → similarity, title and header comparisons
-3. **Catch-all canary** — ask the same IP for `origintrace-canary.invalid`. If it
+   * otherwise → similarity, title, header and WAF-marker comparisons
+4. **Catch-all canary** — ask the same IP for `origintrace-canary.invalid`. If it
    answers with the same content, the server serves everything.
-4. **Favicon** — one extra request, skipped when the candidate is already
+5. **Favicon** — one extra request, skipped when the candidate is already
    disqualified.
+
+Candidates are validated concurrently (`--workers`, default 6) and every network
+check honours `--timeout`. A certificate-identical default page is demoted to an
+edge node, which catches CDN prefixes missing from the static range file without
+letting a baseline failure turn a real origin into a CDN edge.
 
 ### Why the catch-all check exists
 
@@ -124,7 +135,7 @@ the context (visible in the report) or a named evidence kind.
 
 ## Testing strategy
 
-All 53 tests run offline. The network layer is replaced at the module boundary:
+All 196 tests run offline. The network layer is replaced at the module boundary:
 
 ```python
 monkeypatch.setattr(pipeline.probe, "baseline", lambda *a, **k: fake_response)

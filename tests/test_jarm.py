@@ -174,3 +174,18 @@ def test_compare_never_matches_an_empty_fingerprint():
 def test_probe_table_has_ten_entries():
     """JARM is defined as ten probes; a different count changes every hash."""
     assert len(jarm.PROBES) == 10
+
+
+def test_fingerprint_connects_to_host_but_sends_the_target_sni(monkeypatch):
+    seen = []
+
+    def fake_build(*args, **kwargs):
+        seen.append(kwargs.get("server_name"))
+        return b""
+
+    monkeypatch.setattr(jarm, "build_client_hello", fake_build)
+    monkeypatch.setattr(jarm, "_send_and_read", lambda *a, **k: b"")
+
+    jarm.fingerprint("203.0.113.9", server_name="example.com")
+    assert seen
+    assert set(seen) == {"example.com"}

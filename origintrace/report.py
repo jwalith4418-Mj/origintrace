@@ -9,6 +9,7 @@ rows — the rest are reachable with ``--verbose``.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Iterable, List, Optional
 
@@ -67,7 +68,15 @@ def console(context: ScanContext, verbose: bool = False,
         lines.append(f"  ORIGIN  {best.candidate.ip}   "
                      f"confidence {best.confidence:.0f}/100   "
                      f"[{_badge(best)}]")
-        if best.candidate.as_org:
+        if best.candidate.asn:
+            provider = best.candidate.as_org
+            label = (f"{best.candidate.asn} · {provider}"
+                     if provider and provider != best.candidate.asn
+                     else best.candidate.asn)
+            if best.candidate.hosting_type:
+                label += f" ({best.candidate.hosting_type})"
+            lines.append(f"          {label}")
+        elif best.candidate.as_org:
             lines.append(f"          {best.candidate.as_org}")
         for reason in _top_reasons(best):
             lines.append(f"          {reason}")
@@ -76,9 +85,24 @@ def console(context: ScanContext, verbose: bool = False,
         lines.append("  ORIGIN  not identified")
         if not discovered:
             lines.append("          no candidate addresses were discovered")
+            lines.append("          try --extended for passive DNS and "
+                         "certificate indexes")
+        elif edges and edges >= discovered:
+            lines.append("          only CDN edge addresses were discovered; "
+                         "the origin is not exposed directly")
+            lines.append("          try --extended, --jarm, or --hints; a keyed "
+                         "passive-DNS source can help")
         else:
             lines.append("          candidates found but none matched strongly "
                          "enough to call an origin")
+            if context.stats.get("candidate_cap_skipped"):
+                lines.append("          raise --max to validate more candidates")
+            elif context.stats.get("source_errors"):
+                lines.append("          some sources failed; rerun with "
+                             "--progress for details")
+            else:
+                lines.append("          try --extended or --jarm for more "
+                             "evidence")
 
     rows = [v for v in context.verdicts
             if v.origin_type is not OriginType.REJECTED]
@@ -158,10 +182,26 @@ def as_markdown(context: ScanContext) -> str:
             text = reason.strip()
             if text.startswith(("+", "-")):
                 mark = text[0]
-                name = text[1:].strip()
-                lines.append(f"| {mark} {name} | |")
+                detail = text[1:].strip()
+                match = re.match(r"(.+?) \(([\d.]+)\)$", detail)
+                if match:
+                    name, contribution = match.group(1), match.group(2)
+                else:
+                    name, contribution = detail, ""
+                lines.append(f"| {mark} {name} | {contribution} |")
     else:
         lines += ["## Verdict", "", "No origin identified.", ""]
+        if not context.stats.get("discovered", 0):
+            lines.append("No candidate addresses were discovered. Try "
+                         "`--extended` for passive DNS and certificate indexes.")
+        elif context.stats.get("edge_nodes", 0) >= context.stats.get("discovered", 0):
+            lines.append("Only CDN edge addresses were discovered; the origin "
+                         "is not exposed directly. Try `--extended`, `--jarm`, "
+                         "or a keyed passive-DNS source.")
+        else:
+            lines.append("Candidates were found but none matched strongly "
+                         "enough. Try `--extended`, `--jarm`, or a higher `--max`.")
+        lines.append("")
 
     lines += ["", "## Candidates", "",
               "| IP | Type | Confidence | CDN |", "| --- | --- | --- | --- |"]
@@ -189,11 +229,17 @@ def as_markdown(context: ScanContext) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _safe_filename(value: str) -> str:
+    """Keep report names inside the chosen directory on every platform."""
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(value)).strip("._-")
+    return (cleaned or "origintrace_report")[:120]
+
+
 def save(context: ScanContext, directory: Path, stem: Optional[str] = None) -> dict:
     """Write both machine and human artefacts; returns the paths written."""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    stem = stem or f"origintrace_{context.target.replace('/', '_')}"
+    stem = _safe_filename(stem or f"origintrace_{context.target}")
     json_path = directory / f"{stem}.json"
     md_path = directory / f"{stem}.md"
     json_path.write_text(as_json(context), encoding="utf-8")

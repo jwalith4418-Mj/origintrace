@@ -226,8 +226,8 @@ def detect_waf_from_blob(headers: Dict[str, str]) -> Optional[str]:
 
 
 @lru_cache(maxsize=1)
-def _hosting_asns() -> Dict[str, str]:
-    """Map ``AS12345`` -> provider name for shared hosting networks."""
+def _hosting_asns() -> Dict[str, Dict[str, str]]:
+    """Map ``AS12345`` -> provider metadata for hosting networks."""
     if not HOSTING_FILE.is_file():
         return {}
     try:
@@ -235,7 +235,7 @@ def _hosting_asns() -> Dict[str, str]:
     except (OSError, ValueError):
         return {}
 
-    mapping: Dict[str, str] = {}
+    mapping: Dict[str, Dict[str, str]] = {}
     # Tolerate every shape seen in the source dataset: a flat map, a map of
     # provider -> [asns], or provider -> {asns: [...]}. ASNs arrive as integers
     # there, so they are normalised to the ``ASnnn`` form used everywhere else.
@@ -246,17 +246,21 @@ def _hosting_asns() -> Dict[str, str]:
             for asn in value:
                 normalised = _as_asn(asn)
                 if normalised:
-                    mapping[normalised] = str(key)
+                    mapping[normalised] = {"name": str(key), "type": ""}
         elif isinstance(value, dict) and "asns" in value:
             provider = str(value.get("name", key))
+            provider_type = str(value.get("type", ""))
             for asn in value.get("asns") or []:
                 normalised = _as_asn(asn)
                 if normalised:
-                    mapping[normalised] = provider
+                    mapping[normalised] = {
+                        "name": provider,
+                        "type": provider_type,
+                    }
         elif str(key).upper().startswith("AS"):
             normalised = _as_asn(key)
             if normalised:
-                mapping[normalised] = str(value)
+                mapping[normalised] = {"name": str(value), "type": ""}
     return mapping
 
 
@@ -274,7 +278,16 @@ def hosting_provider(asn: str) -> Optional[str]:
     """Return the shared-hosting provider for an ASN, if it is one."""
     if not asn:
         return None
-    return _hosting_asns().get(str(asn).upper())
+    info = _hosting_asns().get(str(asn).upper())
+    return info["name"] if info else None
+
+
+def hosting_type(asn: str) -> str:
+    """Return ``cloud`` or ``hosting`` for a known provider ASN."""
+    if not asn:
+        return ""
+    info = _hosting_asns().get(str(asn).upper())
+    return info.get("type", "") if info else ""
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -283,7 +296,7 @@ def hosting_provider(asn: str) -> Optional[str]:
 
 
 def classify_ip(ip: str) -> Dict[str, Optional[str]]:
-    """Bundle the three classifications for one address."""
+    """Bundle the CDN owner and IP version for one address."""
     owner = cdn_owner(ip)
     return {
         "cdn": owner,

@@ -17,10 +17,10 @@ import argparse
 import sys
 from pathlib import Path
 
-from origintrace import intel, pipeline, report, rules
+from origintrace import __version__, discover, intel, pipeline, report, rules
 from origintrace.models import ScanContext
 
-BANNER = "origintrace 1.0.0 — evidence-first origin intelligence"
+BANNER = f"origintrace {__version__} - evidence-first origin intelligence"
 
 SCOPE_NOTICE = (
     "Only use this against systems you are authorised to test. "
@@ -65,6 +65,9 @@ def build_parser() -> argparse.ArgumentParser:
                                 "(ten crafted ClientHellos per host)")
     behaviour.add_argument("--no-favicon", action="store_true",
                            help="skip favicon comparison")
+    behaviour.add_argument("--no-asn", action="store_true",
+                           help="skip ASN/hosting enrichment through Team "
+                                "Cymru DNS")
     behaviour.add_argument("--extended", action="store_true",
                            help="also run the advanced passive sources "
                                 "(SPF, DMARC, robots, sitemap, CSP, wayback, "
@@ -77,6 +80,13 @@ def build_parser() -> argparse.ArgumentParser:
                            help="per-request timeout in seconds (default 8)")
     behaviour.add_argument("--max", type=int, default=40, dest="max_candidates",
                            help="cap on candidates to validate (default 40)")
+    behaviour.add_argument("--max-hosts", type=int, default=300,
+                           dest="max_hostnames",
+                           help="cap on discovered hostnames to resolve "
+                                "(default 300; 0 disables the cap)")
+    behaviour.add_argument("--workers", type=int, default=6,
+                           help="concurrent candidate validation workers "
+                                "(default 6)")
 
     extra = parser.add_argument_group("extras")
     extra.add_argument("--rules", action="store_true",
@@ -88,6 +98,8 @@ def build_parser() -> argparse.ArgumentParser:
                        help="print the loaded rule library and exit")
     extra.add_argument("--datasets", action="store_true",
                        help="print dataset counts and exit")
+    extra.add_argument("--list-sources", action="store_true",
+                       help="print passive sources and their credential needs")
     extra.add_argument("--version", action="version", version=BANNER)
     return parser
 
@@ -110,6 +122,14 @@ def main(argv: list[str] | None = None) -> int:
                   f"{len(rule.probes)} probe(s)")
         return 0
 
+    if args.list_sources:
+        catalog = discover.source_catalog()
+        print(f"{len(catalog)} passive source(s)")
+        for name, purpose, requires in catalog:
+            access = f"key: {requires}" if requires else "keyless"
+            print(f"  {name:<18} {access:<22} {purpose}")
+        return 0
+
     target = (args.domain or args.target or "").strip()
     if not target:
         parser.print_help()
@@ -125,19 +145,23 @@ def main(argv: list[str] | None = None) -> int:
     options = pipeline.Options(
         tls=not args.no_tls,
         tlsfp=not args.no_tlsfp,
-        jarm=args.jarm or args.all_techniques,
+        jarm=args.jarm,
         favicon=not args.no_favicon,
+        asn=not args.no_asn,
         extended=args.extended or args.all_techniques,
         subdomains=list(args.sub or []),
         use_hints=args.hints or args.all_techniques,
         timeout=args.timeout,
         max_candidates=args.max_candidates,
+        max_hostnames=args.max_hostnames,
+        validate_workers=args.workers,
         progress=_progress_printer() if args.progress else None,
     )
     pipeline.run(context, options)
 
     if args.rules or args.probe_rules:
-        _apply_rules(context, allow_probes=args.probe_rules)
+        _apply_rules(context, allow_probes=args.probe_rules,
+                     timeout=args.timeout)
 
     if args.explain:
         print(pipeline.explain_candidate(context, args.explain))
@@ -156,9 +180,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"saved: {written['markdown']}")
 
     best = context.best
-    if best and best.origin_type.value in ("EXPOSED_ORIGIN", "PROTECTED_ORIGIN"):
+    if best and best.origin_type.value in (
+            "EXPOSED_ORIGIN", "PROTECTED_ORIGIN", "HOSTING_ORIGIN"):
         return 0
-    return 1 if not context.candidates else 1
+    return 1
 
 
 def _progress_printer():
@@ -172,7 +197,8 @@ def _progress_printer():
     return reporter
 
 
-def _apply_rules(context: ScanContext, allow_probes: bool) -> None:
+def _apply_rules(context: ScanContext, allow_probes: bool,
+                 timeout: float = 8.0) -> None:
     """Identify the stack from the baseline, optionally probing endpoints."""
     loaded = rules.load_rules()
     if not loaded:
@@ -182,14 +208,14 @@ def _apply_rules(context: ScanContext, allow_probes: bool) -> None:
     base = context.target if "://" in context.target else f"https://{context.target}"
     from origintrace import probe
 
-    response = probe.baseline(base, timeout=8.0)
+    response = probe.baseline(base, timeout=timeout)
     detections = rules.detect(loaded, response.headers, response.body)
     context.stats["stack_detected"] = len(detections)
 
     for detection in detections[:6]:
         context.warn(
             f"stack: {detection.rule} "
-            f"({detection.confidence * 100:.0f}% — {', '.join(detection.signals[:2])})"
+            f"({detection.confidence * 100:.0f}% - {', '.join(detection.signals[:2])})"
         )
 
     if not allow_probes:

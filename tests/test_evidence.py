@@ -59,6 +59,14 @@ def test_weak_signals_alone_do_not_name_an_origin():
     assert verdict.origin_type is not OriginType.EXPOSED_ORIGIN
 
 
+def test_evidence_json_reports_the_declared_weight():
+    """The JSON must not show a zero contribution for a signal that scored."""
+    item = Obs(kind=EvidenceKind.TLS_EXACT_SAN, source="tls")
+    payload = item.to_dict()
+    assert payload["weight"] == 0.92
+    assert payload["score"] == 0.92
+
+
 def test_confidence_scales_the_declared_weight():
     """A 50%-confident observation contributes half of the declared weight."""
     full = evidence.score(make(favicon_match=1.0)).score
@@ -141,6 +149,23 @@ def test_shared_hosting_with_moderate_score_is_shadow():
     verdict = evidence.score(candidate)
     assert evidence.ORIGIN_THRESHOLD <= verdict.score < 0.80, verdict.score
     assert verdict.origin_type is OriginType.SHADOW_ORIGIN
+
+
+def test_high_confidence_hosting_provider_is_a_hosting_origin():
+    candidate = Candidate(ip="203.0.113.9")
+    candidate.add(Obs(kind=EvidenceKind.TLS_EXACT_SAN, source="t",
+                      confidence=1.0))
+    candidate.add(Obs(kind=EvidenceKind.FAVICON_MATCH, source="t",
+                      confidence=1.0))
+    candidate.add(Obs(kind=EvidenceKind.SHARED_HOSTING, source="asn",
+                      confidence=0.50))
+    candidate.is_cdn = False
+    candidate.is_waf = False
+    candidate.hosting_type = "hosting"
+
+    verdict = evidence.score(candidate)
+    assert verdict.score >= 0.80
+    assert verdict.origin_type is OriginType.HOSTING_ORIGIN
 
 
 # ── properties ──────────────────────────────────────────────────────────────

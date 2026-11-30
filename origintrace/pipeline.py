@@ -18,12 +18,14 @@ from __future__ import annotations
 
 import logging
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Iterable, List, Optional
 
 from origintrace import discover as discovery
 from origintrace import evidence as scoring
 from origintrace import intel, probe, validate
+from origintrace.credentials import Credentials
 from origintrace.models import (
     Candidate,
     Evidence,
@@ -40,10 +42,6 @@ logger = logging.getLogger("origintrace.pipeline")
 class Options:
     """Knobs exposed by the CLI, grouped so the pipeline signature stays small."""
 
-    #: Validate the target's own resolved IPs too (they normally sit on the CDN
-    #: and are classified away early, but a misconfigured target can expose one).
-    validate_current: bool = True
-
     #: Skip TLS identity checks — useful behind a TLS-terminating proxy.
     tls: bool = True
 
@@ -58,6 +56,9 @@ class Options:
     #: Compare favicons. Cheap and strong, but does one extra request per IP.
     favicon: bool = True
 
+    #: Enrich candidates with ASN/hosting context through Team Cymru DNS.
+    asn: bool = True
+
     #: Run the advanced passive sources (SPF, robots, CSP, wayback, reverse-IP).
     extended: bool = False
 
@@ -70,8 +71,18 @@ class Options:
     #: Hard cap on candidates, so a wildcard-DNS target cannot melt the run.
     max_candidates: int = 40
 
+    #: Hard cap on discovered hostnames before DNS resolution.
+    max_hostnames: int = 300
+
+    #: Concurrent candidate validation workers. Six keeps a full scan useful
+    #: without turning it into a load test.
+    validate_workers: int = 6
+
     #: Use the built-in hint wordlist in addition to ``subdomains``.
     use_hints: bool = False
+
+    #: Optional provider keys, loaded from the environment by default.
+    credentials: Credentials = field(default_factory=Credentials.from_env)
 
     #: Called as ``progress(stage, message)`` so the CLI can stream results.
     progress: Optional[object] = None
@@ -99,9 +110,17 @@ def _baseline(context: ScanContext, options: Options) -> None:
     # needs it and dropping it would silently degrade every similarity check.
     context.stats["_baseline_body_len"] = len(response.body)
     setattr(context, "_baseline_body", response.body)
-    context.stats["baseline_hfp"] = int(
-        response.header_fingerprint(), 16
-    ) if _is_hex(response.header_fingerprint()) else 0
+    context.baseline_hfp = response.header_fingerprint()
+
+    # The public edge's certificate is a useful baseline: a stale or undisclosed
+    # CDN address often presents the exact same certificate while serving a
+    # default page. That combination is an edge node, not an origin.
+    for ip in probe.resolve(context.target, "A")[:1]:
+        certificate = probe.certificate(ip, context.target,
+                                        timeout=options.timeout)
+        if certificate.ok and certificate.sha256:
+            context.baseline_cert_sha256 = certificate.sha256
+            break
 
     if not response.ok:
         context.warn(
@@ -119,14 +138,6 @@ def _baseline(context: ScanContext, options: Options) -> None:
     context.bump("baseline_ok")
 
 
-def _is_hex(value: str) -> bool:
-    try:
-        int(value, 16)
-        return True
-    except (TypeError, ValueError):
-        return False
-
-
 def _fetch_favicon(target: str, timeout: float) -> str:
     import hashlib
     import httpx
@@ -142,7 +153,7 @@ def _fetch_favicon(target: str, timeout: float) -> str:
 
 
 def _classify(candidates: Iterable[Candidate], context: ScanContext) -> None:
-    """Attach CDN/WAF/ASN facts so downstream stages can skip edge nodes."""
+    """Attach CDN facts so downstream stages can skip edge nodes."""
     for candidate in candidates:
         owner = intel.cdn_owner(candidate.ip)
         candidate.is_cdn = owner is not None
@@ -157,6 +168,72 @@ def _classify(candidates: Iterable[Candidate], context: ScanContext) -> None:
             context.bump("edge_nodes")
         else:
             context.bump("non_cdn")
+
+
+def _demote_cdn_edge(candidate: Candidate, context: ScanContext) -> None:
+    """Treat a certificate-identical default page as an edge, not an origin.
+
+    Large CDNs own thousands of small prefixes, so a static range file will
+    always lag behind. When an address presents the public site's exact
+    certificate but serves a default page, it is almost certainly another edge
+    node: an origin would serve the site, and an unrelated host would not have
+    the certificate. This is a safety net, not a replacement for the range data.
+    """
+    if not context.baseline_cert_sha256 or not context.baseline_body_hash \
+            or not getattr(context, "_baseline_body", "") \
+            or not candidate.has(EvidenceKind.DEFAULT_PAGE):
+        return
+    for item in candidate.evidence:
+        if item.kind not in (EvidenceKind.TLS_EXACT_SAN,
+                             EvidenceKind.TLS_WILDCARD_SAN):
+            continue
+        if item.details.get("sha256") != context.baseline_cert_sha256:
+            continue
+        if not candidate.is_cdn:
+            candidate.is_cdn = True
+            candidate.cdn_name = candidate.cdn_name or "CDN edge (cert reuse)"
+            candidate.add(Evidence(
+                kind=EvidenceKind.HOSTED_ON_CDN,
+                source="tls-cert",
+                confidence=1.0,
+                details={"reason": "baseline certificate on a default page"},
+            ))
+            context.bump("edge_nodes")
+            context.stats["non_cdn"] = max(
+                0, int(context.stats.get("non_cdn", 0)) - 1)
+        return
+
+
+def _prioritise(candidates: List[Candidate]) -> List[Candidate]:
+    """Order candidates so the cap keeps the most promising addresses.
+
+    Discovery order is an implementation detail. A candidate that is not a CDN
+    and was seen by several independent sources is worth probing before the
+    twentieth Cloudflare edge, even if it was discovered last.
+    """
+    def rank(candidate: Candidate) -> tuple:
+        score = 0
+        if candidate.is_cdn is False:
+            score += 1000
+        elif candidate.is_cdn is None:
+            score += 500
+        score += 20 * len(candidate.discovered_by)
+        trail = " ".join(candidate.discovered_by)
+        if "dns: current A record" in trail:
+            score += 300
+        elif "aaaa: current AAAA record" in trail:
+            score += 250
+        if candidate.has(EvidenceKind.PASSIVE_DNS_HISTORY):
+            score += 100
+        if candidate.has(EvidenceKind.CERT_TRANSPARENCY):
+            score += 80
+        if candidate.has(EvidenceKind.SPF_OR_MX_LEAK):
+            score += 60
+        if candidate.has(EvidenceKind.SUBDOMAIN_UNIQUE_IP):
+            score += 40
+        return (-score, candidate.ip)
+
+    return sorted(candidates, key=rank)
 
 
 def run(context: ScanContext, options: Optional[Options] = None) -> ScanContext:
@@ -181,25 +258,43 @@ def run(context: ScanContext, options: Optional[Options] = None) -> ScanContext:
     if options.extended:
         # Advanced sources are opt-in: every one of them makes an outbound
         # request to a third party, which should be a deliberate choice.
-        sources.extend(_discovery.extended_sources(context.baseline_headers))
-        planned = len(sources) + (1 if subdomains else 0)
-        _emit(options, "discovery",
-              f"{planned} sources ({len(sources) - len(_discovery.DEFAULT_SOURCES)} advanced)")
+        sources.extend(_discovery.extended_sources(
+            context.baseline_headers,
+            credentials=options.credentials,
+            body=getattr(context, "_baseline_body", ""),
+        ))
+    context.stats["sources_total"] = len(sources) + (1 if subdomains else 0)
+    _emit(options, "discovery",
+          f"{context.stats['sources_total']} sources "
+          f"({len(sources) - len(_discovery.DEFAULT_SOURCES)} advanced)")
 
     def _on_source(name: str, count: int, error: str) -> None:
+        if error:
+            context.bump("source_errors")
+            context.warn(f"source {name} failed: {error}")
+        else:
+            context.bump("source_ok")
         note = f"error: {error}" if error else f"{count} new address(es)"
         _emit(options, f"source:{name}", note)
 
     found = _discovery.discover(
         context.target, sources=sources, subdomains=subdomains,
-        progress=_on_source if options.progress else None,
+        progress=_on_source,
+        max_hostnames=options.max_hostnames,
     )
     for ip, trail in found.items():
         candidate = context.track(ip, "discovery", "; ".join(trail[:3]))
         joined = " ".join(trail)
-        if "ct:" in joined:
+        if "ct:" in joined or "certspotter:" in joined:
             candidate.add(Evidence(kind=EvidenceKind.CERT_TRANSPARENCY,
                                    source="ct", confidence=0.8,
+                                   details={"trail": trail[:3]}))
+        if any(source in joined for source in (
+                "securitytrails:", "virustotal:", "otx:", "shodan:",
+                "urlscan:", "rapiddns:", "hackertarget:", "subdomain.center:",
+                "threatminer:", "wayback:", "reverse-ip:")):
+            candidate.add(Evidence(kind=EvidenceKind.PASSIVE_DNS_HISTORY,
+                                   source="passive-dns", confidence=0.7,
                                    details={"trail": trail[:3]}))
         if "mx:" in joined:
             candidate.add(Evidence(kind=EvidenceKind.PASSIVE_DNS_HISTORY,
@@ -214,8 +309,18 @@ def run(context: ScanContext, options: Optional[Options] = None) -> ScanContext:
     _emit(options, "discovery", f"{len(found)} candidate address(es)")
 
     # ── 3. classification ───────────────────────────────────────────────────
-    candidates = list(context.candidates.values())[: options.max_candidates]
-    _classify(candidates, context)
+    # Classify *before* applying the cap. Otherwise a run that discovers fifty
+    # CDN edges before the first direct candidate would throw the useful address
+    # away without ever checking it.
+    all_candidates = list(context.candidates.values())
+    _classify(all_candidates, context)
+    candidates = _prioritise(all_candidates)[: options.max_candidates]
+    if len(all_candidates) > len(candidates):
+        context.stats["candidate_cap_skipped"] = len(all_candidates) - len(candidates)
+        context.warn(
+            f"candidate cap reached: validated {len(candidates)} of "
+            f"{len(all_candidates)} addresses (raise --max to cover more)"
+        )
     _emit(options, "classify",
           f"{context.stats.get('edge_nodes', 0)} behind a CDN, "
           f"{context.stats.get('non_cdn', 0)} direct")
@@ -229,29 +334,44 @@ def run(context: ScanContext, options: Optional[Options] = None) -> ScanContext:
     if options.jarm:
         baseline_jarm = _jarm_baseline(context, options)
 
+    to_probe: List[Candidate] = []
     for candidate in candidates:
-        if candidate.is_cdn and not options.validate_current:
-            continue
         if candidate.is_cdn:
             # Still scored, but not probed: an edge node answers for thousands of
             # sites, so a match would be meaningless and the request pointless.
             context.bump("skipped_edge")
             _emit(options, "validate", f"{candidate.ip}  skipped (CDN edge)")
-            continue
+        else:
+            to_probe.append(candidate)
 
+    def _validate_one(candidate: Candidate) -> tuple:
         before = len(candidate.evidence)
+        if options.asn:
+            _enrich_asn(candidate, options)
         validate.validate(candidate, context, with_tls=options.tls,
-                          with_favicon=options.favicon)
-
+                          with_favicon=options.favicon,
+                          timeout=options.timeout)
         if options.tlsfp:
             _fingerprint_candidate(candidate, context, baseline_fp, options)
-
         if options.jarm:
             _jarm_candidate(candidate, context, baseline_jarm, options)
+        return candidate, before
 
-        context.bump("validated")
-        _emit(options, "validate",
-              f"{candidate.ip}  {len(candidate.evidence) - before} signal(s)")
+    if to_probe:
+        workers = min(max(1, options.validate_workers), len(to_probe))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(_validate_one, candidate)
+                       for candidate in to_probe]
+            for future in as_completed(futures):
+                try:
+                    candidate, before = future.result()
+                except Exception as exc:  # noqa: BLE001 - one bad IP is not fatal
+                    context.warn(f"validation failed: {exc}")
+                    continue
+                _demote_cdn_edge(candidate, context)
+                context.bump("validated")
+                _emit(options, "validate",
+                      f"{candidate.ip}  {len(candidate.evidence) - before} signal(s)")
 
     # ── 5. scoring ──────────────────────────────────────────────────────────
     context.verdicts = scoring.score_all(list(context.candidates.values()))
@@ -259,10 +379,37 @@ def run(context: ScanContext, options: Optional[Options] = None) -> ScanContext:
 
     best = context.best
     if best and best.origin_type in (OriginType.EXPOSED_ORIGIN,
-                                     OriginType.PROTECTED_ORIGIN):
+                                     OriginType.PROTECTED_ORIGIN,
+                                     OriginType.HOSTING_ORIGIN):
         context.bump("origins_found")
 
     return context
+
+
+def _enrich_asn(candidate: Candidate, options: Options) -> None:
+    """Attach ASN and shared-hosting context without failing the scan."""
+    info = probe.asn_lookup(candidate.ip, timeout=min(2.5, options.timeout))
+    if not info:
+        return
+    candidate.asn = info.get("asn", "")
+    provider = intel.hosting_provider(candidate.asn)
+    candidate.as_org = provider or candidate.asn
+    if not provider:
+        return
+
+    hosting_type = intel.hosting_type(candidate.asn)
+    candidate.hosting_type = hosting_type
+    # A dedicated server at a hosting provider is weaker evidence than a
+    # multi-tenant cloud address. Confidence, not the declared weight, carries
+    # that distinction.
+    confidence = 0.50 if hosting_type == "hosting" else 0.20
+    candidate.add(Evidence(
+        kind=EvidenceKind.SHARED_HOSTING,
+        source="asn",
+        confidence=confidence,
+        details={"asn": candidate.asn, "provider": provider,
+                 "type": hosting_type, "prefix": info.get("prefix", "")},
+    ))
 
 
 def _baseline_fingerprint(context: ScanContext, options: Options):
@@ -292,7 +439,7 @@ def _fingerprint_candidate(candidate: Candidate, context: ScanContext,
         return
 
     candidate.add(Evidence(
-        kind=EvidenceKind.TLS_JARM_MATCH,
+        kind=EvidenceKind.TLS_STACK_MATCH,
         source="tlsfp",
         confidence=1.0,
         details={"digest": result.digest, "version": result.version,
@@ -326,7 +473,8 @@ def _jarm_candidate(candidate: Candidate, context: ScanContext, baseline,
     if baseline is None or not baseline.ok:
         return
 
-    result = jarm.fingerprint(candidate.ip, timeout=options.timeout)
+    result = jarm.fingerprint(candidate.ip, timeout=options.timeout,
+                              server_name=context.target)
     if not jarm.compare(baseline.fingerprint, result.fingerprint):
         return
 

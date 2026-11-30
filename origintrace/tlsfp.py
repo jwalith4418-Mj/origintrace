@@ -82,7 +82,8 @@ class TlsFingerprint:
         }
 
 
-def _context(*, max_version=None, alpn: bool = False) -> ssl.SSLContext:
+def _context(*, max_version=None, min_version=None,
+             alpn: bool = False) -> ssl.SSLContext:
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
@@ -91,11 +92,20 @@ def _context(*, max_version=None, alpn: bool = False) -> ssl.SSLContext:
             context.set_alpn_protocols(["http/1.1"])
         except NotImplementedError:
             pass
-    if max_version is not None:
-        try:
-            context.maximum_version = max_version
-        except (ValueError, ssl.SSLError):
-            pass
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        if min_version is not None:
+            try:
+                context.minimum_version = min_version
+            except (ValueError, ssl.SSLError):
+                pass
+        if max_version is not None:
+            try:
+                context.maximum_version = max_version
+            except (ValueError, ssl.SSLError):
+                pass
     return context
 
 
@@ -139,7 +149,8 @@ def fingerprint(ip: str, server_name: str, port: int = 443,
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", DeprecationWarning)
                 with socket.create_connection((ip, port), timeout=timeout) as raw:
-                    with _context(max_version=legacy).wrap_socket(
+                    with _context(max_version=legacy,
+                                  min_version=legacy).wrap_socket(
                             raw, server_hostname=server_name):
                         result.legacy_protocols = True
                         break

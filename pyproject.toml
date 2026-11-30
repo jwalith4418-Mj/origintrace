@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "origintrace"
-version = "1.0.0"
+version = "1.1.0"
 description = "Evidence-first origin IP discovery for authorised security testing"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -35,8 +35,9 @@ origintrace = "origintrace.cli:main"
 [project.urls]
 Repository = "https://github.com/vulnquest58/origintrace"
 
-[tool.setuptools]
-packages = ["origintrace"]
+[tool.setuptools.packages.find]
+include = ["origintrace*"]
+namespaces = true
 
 [tool.setuptools.package-data]
 # Both datasets and the YAML rule library live inside the package so that an

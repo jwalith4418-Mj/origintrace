@@ -23,7 +23,7 @@ import logging
 import re
 from typing import Dict, List, Optional, Tuple
 
-from origintrace import probe
+from origintrace import intel, probe
 from origintrace.models import Candidate, Evidence, EvidenceKind, ScanContext
 
 logger = logging.getLogger("origintrace.validate")
@@ -61,9 +61,11 @@ def _domain_matches(pattern: str, domain: str) -> Tuple[bool, str]:
     return False, ""
 
 
-def tls_identity(candidate: Candidate, domain: str) -> List[Evidence]:
+def tls_identity(candidate: Candidate, domain: str,
+                 timeout: float = 8.0,
+                 baseline_cert_sha256: str = "") -> List[Evidence]:
     """Collect certificate-based evidence for one candidate."""
-    cert = probe.certificate(candidate.ip, domain)
+    cert = probe.certificate(candidate.ip, domain, timeout=timeout)
     if not cert.ok:
         logger.debug("no certificate from %s: %s", candidate.ip, cert.error)
         return []
@@ -78,14 +80,16 @@ def tls_identity(candidate: Candidate, domain: str) -> List[Evidence]:
                 kind=EvidenceKind.TLS_EXACT_SAN,
                 source="tls",
                 confidence=1.0,
-                details={"san": name, "issuer": cert.issuer},
+                details={"san": name, "issuer": cert.issuer,
+                         "sha256": cert.sha256},
             ))
             break
         found.append(Evidence(
             kind=EvidenceKind.TLS_WILDCARD_SAN,
             source="tls",
             confidence=1.0,
-            details={"san": name, "issuer": cert.issuer},
+            details={"san": name, "issuer": cert.issuer,
+                     "sha256": cert.sha256},
         ))
         break
 
@@ -95,6 +99,14 @@ def tls_identity(candidate: Candidate, domain: str) -> List[Evidence]:
         for item in found:
             item.details["self_signed"] = cert.self_signed
             item.details["expired"] = cert.expired
+    elif cert.sha256 and cert.sha256 == baseline_cert_sha256:
+        found.append(Evidence(
+            kind=EvidenceKind.TLS_CERT_REUSED,
+            source="tls",
+            confidence=0.8,
+            details={"sha256": cert.sha256,
+                     "note": "same certificate as the public endpoint"},
+        ))
     return found
 
 
@@ -103,11 +115,21 @@ def tls_identity(candidate: Candidate, domain: str) -> List[Evidence]:
 # ══════════════════════════════════════════════════════════════════════════════
 
 
-def vhost_behaviour(candidate: Candidate, context: ScanContext) -> List[Evidence]:
+def vhost_behaviour(candidate: Candidate, context: ScanContext,
+                    timeout: float = 8.0) -> List[Evidence]:
     """Ask the candidate to serve the target's hostname, then judge the answer."""
     found: List[Evidence] = []
 
-    response = probe.probe_vhost(candidate.ip, context.vhost)
+    response = probe.probe_vhost(candidate.ip, context.vhost, scheme="https",
+                                 timeout=timeout)
+    scheme = "https"
+    if not response.ok:
+        fallback = probe.probe_vhost(candidate.ip, context.vhost,
+                                     scheme="http", timeout=timeout)
+        if fallback.ok:
+            response = fallback
+            scheme = "http"
+    candidate.scheme = scheme
     candidate.status_code = response.status
     candidate.title = response.title
 
@@ -120,6 +142,19 @@ def vhost_behaviour(candidate: Candidate, context: ScanContext) -> List[Evidence
         ))
         return found
 
+    vendor = intel.detect_waf(response.headers, response.cookies, response.body)
+    if vendor:
+        candidate.is_waf = True
+        candidate.waf_name = vendor
+        found.append(Evidence(
+            kind=EvidenceKind.BEHIND_WAF,
+            source="waf",
+            confidence=0.9,
+            details={"vendor": vendor},
+        ))
+    else:
+        candidate.is_waf = False
+
     # A challenge page is the WAF refusing to talk to us, not the origin.
     if _is_challenge(response):
         found.append(Evidence(
@@ -130,13 +165,23 @@ def vhost_behaviour(candidate: Candidate, context: ScanContext) -> List[Evidence
         ))
         return found
 
-    if _is_catch_all(candidate.ip, context.vhost, response):
+    if _is_catch_all(candidate.ip, context.vhost, response, scheme=scheme,
+                     timeout=timeout):
         found.append(Evidence(
             kind=EvidenceKind.CATCH_ALL_VHOST,
             source="vhost",
             confidence=1.0,
             details={"canary": CATCHALL_HOST,
                      "note": "server answers any hostname with this content"},
+        ))
+        return found
+
+    if _is_parking_page(response):
+        found.append(Evidence(
+            kind=EvidenceKind.GENERIC_PARKING_PAGE,
+            source="vhost",
+            confidence=0.9,
+            details={"title": response.title},
         ))
         return found
 
@@ -176,11 +221,31 @@ def vhost_behaviour(candidate: Candidate, context: ScanContext) -> List[Evidence
         ))
 
     if response.header_fingerprint() and \
-            response.header_fingerprint() == context.stats.get("baseline_hfp"):
+            response.header_fingerprint() == context.baseline_hfp:
         found.append(Evidence(
             kind=EvidenceKind.HEADER_FINGERPRINT_MATCH,
             source="vhost",
             confidence=1.0,
+        ))
+
+    etag = (response.headers.get("etag") or "").strip()
+    baseline_etag = (context.baseline_headers.get("etag") or "").strip()
+    if etag and baseline_etag and etag == baseline_etag:
+        found.append(Evidence(
+            kind=EvidenceKind.ETAG_MATCH,
+            source="vhost",
+            confidence=0.8,
+            details={"etag": etag},
+        ))
+
+    location = (response.headers.get("location") or "").strip()
+    baseline_location = (context.baseline_headers.get("location") or "").strip()
+    if location and baseline_location and location == baseline_location:
+        found.append(Evidence(
+            kind=EvidenceKind.REDIRECT_CHAIN_MATCH,
+            source="vhost",
+            confidence=0.8,
+            details={"location": location},
         ))
 
     return found
@@ -200,13 +265,28 @@ def _is_challenge(response: probe.Response) -> bool:
     return "cloudflare" in server and any(m in body for m in markers)
 
 
-def _is_catch_all(ip: str, vhost: str, real: probe.Response) -> bool:
+def _is_parking_page(response: probe.Response) -> bool:
+    """Detect registrar and expired-domain parking pages."""
+    body = (response.body or "")[:8192].lower()
+    title = (response.title or "").lower()
+    text = f"{title} {body}"
+    markers = (
+        "domain is for sale", "buy this domain", "this domain is parked",
+        "parked free", "domain parking", "afternic", "hugedomains",
+        "sedoparking", "domain has expired", "renew this domain",
+    )
+    return any(marker in text for marker in markers)
+
+
+def _is_catch_all(ip: str, vhost: str, real: probe.Response,
+                  scheme: str = "https", timeout: float = 8.0) -> bool:
     """Return True when the server serves the same page for an unknown host.
 
     Only a *matching* response to the canary counts: a 404 from the canary means
     the server is behaving correctly and the real response is meaningful.
     """
-    canary = probe.probe_vhost(ip, CATCHALL_HOST)
+    canary = probe.probe_vhost(ip, CATCHALL_HOST, scheme=scheme,
+                               timeout=timeout)
     if not canary.ok or canary.status != real.status:
         return False
     if not real.body or not canary.body:
@@ -255,7 +335,7 @@ def similarity_to_baseline(response: probe.Response,
     """Compare a vhost response with the public baseline page."""
     if not context.baseline_body_hash:
         return 0.0
-    baseline_body = context.stats.get("_baseline_body", "")
+    baseline_body = getattr(context, "_baseline_body", "")
     if not baseline_body:
         # Baseline body was not retained; fall back to the stored hash, which can
         # only tell us "identical" or "not identical".
@@ -263,28 +343,22 @@ def similarity_to_baseline(response: probe.Response,
     return _ratio(baseline_body, response.body)
 
 
-def favicon(candidate: Candidate, context: ScanContext) -> Optional[Evidence]:
+def favicon(candidate: Candidate, context: ScanContext,
+            timeout: float = 8.0) -> Optional[Evidence]:
     """Favicon hashes survive CDNs and survive content changes — cheap and strong."""
     if not context.baseline_favicon:
         return None
 
-    path = "/favicon.ico"
-    response = probe.probe_vhost(candidate.ip, context.vhost)
-    if not response.ok:
+    scheme = candidate.scheme or "https"
+    response = probe.fetch(
+        f"{scheme}://{context.vhost}/favicon.ico",
+        host_header=context.vhost,
+        connect_ip=candidate.ip,
+        timeout=timeout,
+    )
+    if not response.ok or not response.content:
         return None
-
-    import httpx
-    try:
-        with httpx.Client(timeout=6, verify=False, trust_env=False) as client:
-            raw = client.get(
-                f"http://{candidate.ip}{path}",
-                headers={"Host": context.vhost},
-            )
-            if raw.status_code != 200 or not raw.content:
-                return None
-            digest = hashlib.sha256(raw.content).hexdigest()[:16]
-    except Exception:  # noqa: BLE001
-        return None
+    digest = hashlib.sha256(response.content).hexdigest()[:16]
 
     if digest == context.baseline_favicon:
         return Evidence(
@@ -302,17 +376,22 @@ def favicon(candidate: Candidate, context: ScanContext) -> Optional[Evidence]:
 
 
 def validate(candidate: Candidate, context: ScanContext,
-             with_tls: bool = True, with_favicon: bool = True) -> Candidate:
+             with_tls: bool = True, with_favicon: bool = True,
+             timeout: float = 8.0) -> Candidate:
     """Run every validation check for one candidate and attach the evidence."""
     if with_tls:
-        for item in tls_identity(candidate, context.target):
+        for item in tls_identity(
+                candidate, context.target, timeout=timeout,
+                baseline_cert_sha256=context.baseline_cert_sha256):
             candidate.add(item)
 
-    for item in vhost_behaviour(candidate, context):
+    for item in vhost_behaviour(candidate, context, timeout=timeout):
         candidate.add(item)
 
-    if with_favicon and not candidate.has(EvidenceKind.CATCH_ALL_VHOST):
-        item = favicon(candidate, context)
+    if with_favicon and not candidate.has(EvidenceKind.CATCH_ALL_VHOST) \
+            and not candidate.has(EvidenceKind.DEFAULT_PAGE) \
+            and not candidate.has(EvidenceKind.UNREACHABLE):
+        item = favicon(candidate, context, timeout=timeout)
         if item:
             candidate.add(item)
 

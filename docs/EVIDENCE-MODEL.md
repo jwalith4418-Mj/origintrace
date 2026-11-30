@@ -48,10 +48,10 @@ properties are asserted in `tests/test_evidence.py`.
 | Kind | Weight | Reasoning |
 |---|---|---|
 | `TLS_EXACT_SAN` | 0.92 | A public CA issued a certificate for exactly this name to whoever controls this IP. This is the closest thing to proof the tool has. |
-| `TLS_SAN_MATCH` | 0.80 | A SAN entry names the domain but not as the primary CN — slightly weaker, still authoritative. |
 | `TLS_WILDCARD_SAN` | 0.55 | `*.example.com` covers the name, but the certificate could have been issued to a sibling host. It proves control of the zone, not of this specific host. |
-| `TLS_JARM_MATCH` | 0.45 | TLS stack fingerprint identical to the baseline: same negotiated version, cipher and ALPN. Independent of both DNS and certificates, so it corroborates a certificate match rather than duplicating it. |
+| `TLS_JARM_MATCH` | 0.60 | The same answer to the active JARM-style `ClientHello` probes. Strong stack identity, but only available with `--jarm` and still not comparable with public JARM databases. |
 | `TLS_CERT_REUSED` | 0.45 | The same certificate bytes as the baseline, for a name that does *not* match. Suggests a shared deploy, which is weaker than a name match. |
+| `TLS_STACK_MATCH` | 0.35 | Same negotiated version, cipher and ALPN from one ordinary handshake. Cheap and independent of DNS and certificates, so it corroborates rather than duplicates a certificate match. |
 
 Threshold rationale: `TLS_EXACT_SAN` alone clears 0.60, intentionally. A
 certificate naming the domain cannot plausibly have been issued to an unrelated
@@ -97,7 +97,7 @@ would look *more* like an origin for being a CDN.
 | `CATCH_ALL_VHOST` | 0.85 | The server serves the same content for a canary hostname that cannot resolve. Any content similarity is therefore meaningless. |
 | `GENERIC_PARKING_PAGE` | 0.80 | A registrar parking page. |
 | `CHALLENGE_PAGE` | 0.70 | A WAF interstitial — we never reached the site. |
-| `SHARED_HOSTING` | 0.25 | Real host, but other tenants share it, so a bypass is partial. |
+| `SHARED_HOSTING` | 0.25 | Real host, but other tenants share it, so a bypass is partial. ASN confidence is higher for hosting providers than for cloud ranges. |
 
 The penalty is capped at the combined positive score, so a candidate with no
 supporting evidence floors at `0.0` rather than going negative.
@@ -138,10 +138,14 @@ contains a nonce.
   evidence can be gathered. The tool reports `UNCERTAIN`, which is honest.
 * **Shared origin.** Several sites on one origin IP: the certificate may name a
   sibling, producing `TLS_WILDCARD_SAN` rather than an exact match.
-* **No JARM yet.** JARM requires sending ten crafted ``ClientHello`` records
-  byte-for-byte, which needs a hand-written TLS record layer. What ships instead
-  is :mod:`origintrace.tlsfp`, which fingerprints the *negotiated* parameters
-  (version, cipher, ALPN, legacy-protocol support). That is independent of DNS
-  and certificates and costs one handshake, but two different stacks can
-  negotiate the same suite — so it corroborates, it does not conclude. Implementing
-  full JARM is the highest-value next step.
+* **JARM is JARM-style, not byte-compatible.** The tool sends ten crafted
+  ``ClientHello`` records and compares the responses, but the packet layout and
+  hash are its own. Values are **not comparable** with public JARM databases, and
+  the signal is deliberately corroborating rather than conclusive.
+* **TLS-stack matches are not identity.** :mod:`origintrace.tlsfp` fingerprints
+  the *negotiated* parameters (version, cipher, ALPN, legacy-protocol support).
+  Two different stacks can negotiate the same suite, so a match corroborates but
+  does not conclude.
+* **ASN enrichment depends on Team Cymru DNS.** A blocked or failed lookup simply
+  omits the hosting signal; it never fails the scan. Use ``--no-asn`` to avoid
+  the third-party query entirely.
