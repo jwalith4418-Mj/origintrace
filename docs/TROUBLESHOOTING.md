@@ -7,7 +7,8 @@ diagnostic commands. For how scores and classifications are derived, see the
 > [!IMPORTANT]
 > Only run `origintrace` against systems you are authorised to test. Discovery
 > is passive, but validation sends plain `GET /` requests to selected candidates.
-> There is no supported fully-passive scan mode.
+> Use `--passive` / `--no-probe` to guarantee zero target traffic. Raw TLS and
+> JARM sockets cannot use an HTTP proxy and are skipped under `--proxy`.
 
 ---
 
@@ -32,7 +33,10 @@ Useful flags:
 | Flag | Use |
 | :--- | :--- |
 | `--json` | machine-readable output |
+| `--jsonl` / `--csv` | per-candidate rows for scripts |
 | `--markdown` | Markdown report |
+| `--passive` | no target or candidate traffic |
+| `--why-not` | explain missing signals |
 | `--save DIR` | write JSON and Markdown artefacts |
 | `--max N` | limit candidates validated |
 | `--max-hosts N` | limit hostnames resolved from passive sources |
@@ -82,29 +86,27 @@ override.
 
 ## 2. Corporate proxies and TLS interception
 
-`origintrace` deliberately uses `httpx.Client(trust_env=False)` for discovery
-and probing (`origintrace/discover.py`, `origintrace/probe.py`). This prevents a
+`origintrace` deliberately ignores implicit proxy and CA environment variables
+for discovery and probing (`httpx.Client(trust_env=False)`). This prevents a
 corporate proxy from silently answering for every host and causing the proxy's
 IP to be reported as an origin.
 
-As a consequence, proxy and CA environment variables are **not** honoured for
-these clients:
+Use the explicit proxy flag instead:
 
-- `HTTP_PROXY`
-- `HTTPS_PROXY`
-- `ALL_PROXY`
-- `NO_PROXY`
-- `SSL_CERT_FILE`
+```bash
+origintrace <target> --proxy http://proxy.example:8080
+```
 
-Setting them will not make a proxied scan work. There is no supported proxy mode
-in this release. Run `origintrace` from a network path with direct outbound
-access, or ask the maintainers for proxy support rather than disabling the
-`trust_env=False` guard.
+HTTP source and validation traffic then goes through the proxy. Raw TLS
+certificate, TLSFP, and JARM probes use sockets that cannot be proxied, so they
+are skipped with warnings. `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`,
+and `SSL_CERT_FILE` remain ignored; set `--proxy` explicitly.
 
-The baseline fetch also uses `verify_tls=False` (`origintrace/probe.py`), so SSL
+The baseline fetch uses `verify_tls=False` (`origintrace/probe.py`), so SSL
 certificate-verification warnings during baseline fetch are not expected. If
 third-party passive sources fail behind a TLS-intercepting proxy, that is a
-proxy limitation, not evidence that the target is misconfigured.
+proxy limitation, not evidence that the target is misconfigured. Use
+`--passive` if the only safe path is third-party DNS/index access.
 
 Do not use `--no-tls` as a workaround. It skips certificate identity checks and
 removes evidence the tool is designed to collect.

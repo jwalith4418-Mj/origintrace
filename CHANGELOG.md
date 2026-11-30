@@ -2,6 +2,51 @@
 
 All notable changes to origintrace are documented here.
 
+## [1.2.0] - 2026-11-30
+
+### Added
+
+- Passive/OPSEC mode (`--passive` / `--no-probe`): no baseline, candidate, TLS,
+  favicon, or rule traffic; target-facing sources are skipped explicitly.
+- Network policy shared by every HTTP client: proxy, jitter, rate limit, response
+  cache, source timeout, and user agent; raw TLS/JARM checks are skipped under a
+  proxy with warnings.
+- `--deep` path corroboration, favicon MurmurHash3 matching, header-order
+  matching, and certificate SAN pivot evidence.
+- Machine-readable outputs: `--jsonl`, `--csv`, `--html`, `--httpx`, `--nuclei`,
+  `--why-not`, `--quiet`, and `--fail-on`.
+- Automation: `-l/--list`, `--state`, `--resume`, `--watch`, `--diff`,
+  `--webhook`, and `--webhook-on-change` with atomic JSON state.
+- Four new passive sources: AnubisDB, Common Crawl, Mnemonic, and Netlas (keyed);
+  35 sources total, 30 keyless.
+- Provider-aware CDN detection from CNAME suffixes, refreshable supplemental
+  ranges via `--update-datasets` and `ORIGINTRACE_CDN_DATASET`.
+- `--fast` budgets, `--jarm-timeout`, adaptive source workers, and cached DNS /
+  HTTP answers.
+- Explicit plugin system: decorated Python sources, `ORIGINTRACE_PLUGINS`, the
+  `origintrace.sources` entry-point group, and declarative YAML feeds.
+- `Dockerfile`, `.dockerignore`, composite `action.yml`, and a GHCR multi-arch
+  publish workflow.
+- `docs/PLUGINS.md`; 14 new offline tests (210 total).
+
+### Changed
+
+- CDN range loading merges bundled and supplemental data and deduplicates
+  entries; the current bundled dataset reports 3,132 networks.
+- Validation, rule checks, discovery, and favicon fetches all use `runtime`
+  policy instead of ad-hoc timeouts and clients.
+- JARM probes are bounded by both the main timeout and `--jarm-timeout`.
+- Batch JSON mode now still honours `--save` and `--why-not`.
+- Dataset updates inherit proxy settings from the command line.
+
+### Fixed
+
+- Webhook/state snapshots no longer recurse through the previous record.
+- `why_not` no longer calls an `UNCERTAIN` candidate an identified origin.
+- Mnemonic A/AAAA records are no longer discarded as non-hostnames.
+- YAML sources support the documented `sources` list, `value_path`, and custom
+  `detail` text.
+
 ## [1.1.0] - 2026-11-29
 
 ### Added

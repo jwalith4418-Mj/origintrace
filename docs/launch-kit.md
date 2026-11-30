@@ -16,14 +16,14 @@ https://github.com/vulnquest58/origintrace/discussions/10.
 | Field | Value |
 | :--- | :--- |
 | Project | origintrace |
-| Version | 1.0.0 |
+| Version | 1.2.0 |
 | Language | Python 3.9+ |
 | Runtime dependencies | `httpx`, `dnspython`, `PyYAML` |
 | License | MIT, with an authorised-use notice in `NOTICE` |
 | Repository | https://github.com/vulnquest58/origintrace |
 | Release | https://github.com/vulnquest58/origintrace/releases/latest |
-| Tests | 196 offline tests |
-| Datasets | 3,133 CDN networks, 45 WAF vendors, 66 hosting ASNs |
+| Tests | 210 offline tests |
+| Datasets | 3,132 CDN networks, 45 WAF vendors, 66 hosting ASNs |
 | Rule library | 25 YAML rules |
 | API keys | None required |
 | Status | Public source release; no independent security audit; no live test against a target with a genuinely leaked origin |
@@ -33,7 +33,7 @@ https://github.com/vulnquest58/origintrace/discussions/10.
 | Asset | URL |
 | :--- | :--- |
 | Repository | https://github.com/vulnquest58/origintrace |
-| v1.0.0 release | https://github.com/vulnquest58/origintrace/releases/latest |
+| v1.2.0 release | https://github.com/vulnquest58/origintrace/releases/latest |
 | Contributing guide | https://github.com/vulnquest58/origintrace/blob/main/CONTRIBUTING.md |
 | Code of conduct | https://github.com/vulnquest58/origintrace/blob/main/CODE_OF_CONDUCT.md |
 | Security policy | https://github.com/vulnquest58/origintrace/blob/main/SECURITY.md |
@@ -78,7 +78,7 @@ network.
 
 origintrace ships its CDN, WAF, and hosting datasets plus a 25-rule YAML library
 inside the package. It needs no API keys for the default path, runs on Python
-3.9+, and has 196 offline tests that pin the scoring model, parsers, safety guard,
+3.9+, and has 210 offline tests that pin the scoring model, parsers, safety guard,
 and report formats.
 
 ## What to emphasize
@@ -86,6 +86,12 @@ and report formats.
 - **Evidence over IP lists.** Every verdict carries named signals and weights.
 - **Refusing to guess is a feature.** Well-configured CDNs should produce
   "origin not identified", not a false positive.
+- **Quiet and automatable.** `--passive` keeps every request away from the target;
+  `--proxy`, `--jitter`, and `--rate-limit` apply one network policy; `--state`,
+  `--resume`, `--diff`, and `--webhook` cover scheduled runs.
+- **Fits existing toolchains.** JSONL, CSV, HTML, httpx, and nuclei outputs are
+  built in, and the repository ships a Dockerfile, a GitHub Action, and a
+  documented source-plugin contract.
 - **Safety defaults.** The non-routable guard is always on, the scope reminder is
   always printed, and `--probe-rules` is off by default.
 - **Offline-testable logic.** The network is faked at module boundaries; the test
@@ -112,9 +118,9 @@ Also:
   fingerprints. The values are not comparable with public JARM databases.
 - State that origin discovery is probabilistic and that "not identified" is a
   valid result.
-- Do not cite the old "19 passive sources" figure. The accurate description is
-  five default sources and up to 31 with `--extended --hints` (27 keyless, plus
-  optional keyed indexes).
+- Do not cite the old "19 passive sources" figure. The accurate description is a
+  catalogue of 35 sources (30 keyless); five run by default, `--extended` adds
+  the rest, and `--hints` adds a subdomain resolver.
 - Do not claim a live leaked-origin validation that is not documented in the
   repository.
 - Include the authorised-use warning.
@@ -126,12 +132,12 @@ Also:
 
 ### GitHub announcement or Discussion
 
-**Title:** origintrace 1.0.0: evidence-first origin discovery, now looking for contributors
+**Title:** origintrace 1.2.0: evidence-first origin discovery for automation and OPSEC
 
 **Body:**
 
 > origintrace is an open-source Python tool for authorised origin discovery, and
-> version 1.0.0 is now public.
+> version 1.2.0 is now public.
 >
 > Most origin tools return a list of candidate IPs and leave the operator to
 > decide which one is real. origintrace starts with passive discovery, classifies
@@ -149,7 +155,7 @@ Also:
 > - Technical writers: quick starts, verdict triage, and reproducible workflows.
 > - Independent testers: platform checks and sanitised field reports.
 >
-> The test suite has 196 offline tests, and the safety defaults are documented in
+> The test suite has 210 offline tests, and the safety defaults are documented in
 > the README. origintrace is MIT-licensed. Use it only against systems you own or
 > have explicit written authorisation to test.
 >
@@ -174,7 +180,7 @@ Also:
 > "origin not identified" when the evidence is weak.
 >
 > It is Python 3.9+, MIT-licensed, needs no API keys for the default path, and has
-> 196 offline tests. It ships its datasets and a 25-rule YAML library inside the
+> 210 offline tests. It ships its datasets and a 25-rule YAML library inside the
 > package.
 >
 > I am looking for Python developers, security researchers, dataset curators,
@@ -209,7 +215,7 @@ Also:
 > byte-compatible with Salesforce JARM and are documented as a corroborating
 > signal, not proof.
 >
-> The repository has 196 offline tests and a 25-rule YAML library. I am looking
+> The repository has 210 offline tests and a 25-rule YAML library. I am looking
 > for contributors and independent testers, especially people who can contribute
 > false-positive analysis, dataset provenance, or sanitised authorised field
 > reports.
@@ -221,7 +227,7 @@ Also:
 
 ### Reddit r/Python
 
-**Title:** origintrace: an evidence-first origin discovery CLI with 196 offline tests
+**Title:** origintrace: an evidence-first origin discovery CLI with 210 offline tests
 
 **Body:**
 
@@ -237,7 +243,7 @@ Also:
 >
 > It uses `httpx`, `dnspython`, and `PyYAML`; ships its datasets and YAML rules
 > inside the package; and has no API-key requirement for the default path. The
-> suite has 196 offline tests with the network faked at module boundaries.
+> suite has 210 offline tests with the network faked at module boundaries.
 >
 > I am looking for Python contributors for parsers, sources, reports, packaging,
 > and tests, plus writers and independent testers. MIT-licensed; authorised
@@ -265,7 +271,7 @@ Also:
 > A catch-all vhost is negative evidence. CDN edges are skipped before probing.
 > Non-routable addresses are dropped at discovery time.
 >
-> 196 offline tests pin the scoring model and safety guard.
+> 210 offline tests pin the scoring model and safety guard.
 
 **Post 3:**
 
@@ -291,7 +297,7 @@ Also:
 >
 > I am looking for contributors and independent testers in Python development,
 > network security, OSINT, technical writing, and dataset curation. The repository
-> includes a contributor guide, good first issues, a security policy, and 196
+> includes a contributor guide, good first issues, a security policy, and 210
 > offline tests.
 >
 > Repository: https://github.com/vulnquest58/origintrace

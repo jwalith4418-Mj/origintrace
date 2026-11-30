@@ -23,8 +23,11 @@ baseline ──> discovery ──> classification ──> validation ──> sco
 | `baseline_title` | validation | title equality is a cheap corroboration |
 | `baseline_body_hash` | validation | detects "identical" without keeping the body twice |
 | `_baseline_body` (attribute) | validation | similarity needs the text |
-| `baseline_favicon` | validation | favicon hash is the most portable signal |
+| `baseline_favicon` / `baseline_favicon_mmh3` | validation | exact and Shodan-compatible favicon pivots |
 | `baseline_hfp` | validation | header shape, volatile values stripped |
+| `baseline_header_order` | validation | header sequence as weak stack corroboration |
+| `baseline_paths` | validation | up to two secondary pages for `--deep` |
+| `cdn_provider` | classification | provider named by the target CNAME chain |
 | `baseline_cert_sha256` | validation | recognises an undisclosed CDN edge by certificate reuse |
 
 A failed baseline is **not** fatal. It becomes a warning and the run continues
@@ -37,7 +40,8 @@ TLS handshake.
 
 ## Stage 2 — discovery (passive only)
 
-No packets are sent to the target here. Sources are plain callables returning
+The five default sources send no packets to the target. Extended sources are
+plain callables returning
 `(ip, detail)` pairs:
 
 | Source | What it asks | Failure behaviour |
@@ -47,8 +51,9 @@ No packets are sent to the target here. Sources are plain callables returning
 | `ct` | crt.sh for hostnames under the target | empty list |
 | `internetdb` | Shodan InternetDB for *sibling* hostnames on the same IPs | empty list |
 | extended DNS | SPF, DMARC, TXT, NS, SOA, CNAME, SRV, and header/HTML literals | empty list |
-| passive indexes | Cert Spotter, urlscan, HackerTarget, RapidDNS, subdomain.center, ThreatMiner, Wayback | empty list |
-| keyed indexes | SecurityTrails, VirusTotal, Shodan DNS, OTX | skipped when no key |
+| passive indexes | Cert Spotter, urlscan, HackerTarget, RapidDNS, subdomain.center, ThreatMiner, Wayback, AnubisDB, Common Crawl, Mnemonic | empty list |
+| keyed indexes | SecurityTrails, VirusTotal, Shodan DNS, OTX, Netlas | skipped when no key |
+| target-facing | robots.txt, sitemap.xml, and certificate SAN expansion | empty list; skipped entirely in `--passive` |
 
 Sources run concurrently, fail independently, and are bounded by
 `max_hostnames`; one dead API adds a warning and the scan continues. That is
@@ -60,7 +65,8 @@ report the proxy's IP as an origin.
 
 ## Stage 3 — classification
 
-`intel.cdn_owner()` against 3,133 CIDR ranges. The result is stamped on the
+`intel.cdn_owner()` against 3,132 CIDR ranges, with the CNAME chain checked
+for a known provider suffix when the address is not in the file. The result is stamped on the
 candidate and **edge nodes are never probed**: a CDN answers for thousands of
 sites, so a content match there is meaningless and the request is wasted. This is
 the single biggest runtime saving on a CDN-protected target.
@@ -86,7 +92,14 @@ Per candidate, in this order (cheap context first, then short-circuiting checks)
 4. **Catch-all canary** — ask the same IP for `origintrace-canary.invalid`. If it
    answers with the same content, the server serves everything.
 5. **Favicon** — one extra request, skipped when the candidate is already
-   disqualified.
+   disqualified. The MurmurHash3 value is also recorded for comparison.
+6. **Header order** — the declared header sequence is compared with the
+   baseline. It is a cheap corroborator, not an identity proof.
+7. **Deep path corroboration** — with `--deep`, the candidate must serve the
+   same hashed content on up to two secondary paths that were fetched from the
+   public site.
+8. **Certificate SAN pivot** — a certificate that names sibling hosts but not
+   the exact target is recorded as `CERT_SAN_PIVOT`, never as an exact match.
 
 Candidates are validated concurrently (`--workers`, default 6) and every network
 check honours `--timeout`. A certificate-identical default page is demoted to an
@@ -119,6 +132,16 @@ A probe hit is only `confirmed` when the status matched **and** a soft-404 guard
 saw different content for a random path — otherwise every SPA router's `200 OK`
 becomes a finding.
 
+## Runtime policy
+
+`runtime.py` owns one process-wide policy shared by every HTTP source, probe,
+rule check, and plugin: passive mode, proxy, jitter, rate limit, cache TTL,
+source timeout, and user agent. Helpers use `runtime.using(...)` for temporary
+overrides and `runtime.wait()` before outbound work, including raw TLS and DNS.
+Raw TLS sockets cannot use an HTTP proxy, so certificate, TLSFP, and JARM checks
+are skipped under `--proxy` with a warning instead of silently bypassing it.
+`--passive` also skips raw TLS and all target-facing sources.
+
 ## Error handling philosophy
 
 | Situation | Behaviour | Rationale |
@@ -129,13 +152,15 @@ becomes a finding.
 | Candidate unreachable | `UNREACHABLE` evidence → `REJECTED` | recorded, not silently dropped |
 | Malformed rule file | skip that rule, log | one bad YAML must not stop the scan |
 | Dataset missing/malformed | log, feature degrades | offline use must not crash |
+| Proxy configured | skip raw TLS/JARM, warn | raw sockets would leak outside the proxy |
+| Passive mode | skip target-facing work, warn | a read-only mode must not imply target traffic |
 
 Nothing is swallowed silently: every degraded path produces either a warning on
 the context (visible in the report) or a named evidence kind.
 
 ## Testing strategy
 
-All 196 tests run offline. The network layer is replaced at the module boundary:
+All 210 tests run offline. The network layer is replaced at the module boundary:
 
 ```python
 monkeypatch.setattr(pipeline.probe, "baseline", lambda *a, **k: fake_response)
@@ -151,6 +176,8 @@ the build.
 | Want to add | Where | Contract |
 |---|---|---|
 | A discovery source | `discover.py` | return `(ip, detail)` pairs; empty on failure |
+| A plugin source | `plugins.py` | `plugin_source` decorator or YAML feed; see `PLUGINS.md` |
 | A new signal | `models.EvidenceKind` + `evidence.WEIGHTS` + a module that emits it | add to `EVIDENCE-MODEL.md` too |
 | A detection rule | `rules/<category>/*.yaml` | `name`, `detection`, optional `probes` |
 | A report format | `report.py` | return `str` from a `ScanContext` |
+| State/diff behaviour | `automation.py` | JSON-safe snapshots, non-fatal webhooks |

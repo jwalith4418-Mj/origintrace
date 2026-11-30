@@ -64,8 +64,11 @@ port 80 only server.
 |---|---|---|
 | `VHOST_IDENTICAL` | 0.75 | The IP returns the same page when asked for the target's hostname. Close to a definition of "serves this site", but a mirror or a parked copy behaves identically. |
 | `FAVICON_MATCH` | 0.58 | Survives CDNs and content edits, and is expensive to match by accident. Not decisive alone: CDN-hosted favicons come from the origin, so this can be true of an edge node too — which is why edge nodes are excluded before scoring. |
+| `FAVICON_MMH3_MATCH` | 0.50 | The same favicon bytes seen through the Shodan-compatible MurmurHash3 value (base64-encoded, RFC 2045 line wrapping). It is a portable secondary digest; it does not replace the stronger bytes comparison. |
 | `CONTENT_SIMILAR` | 0.50 | Similar but not identical: usually a staging copy or a partially-updated deploy. |
 | `HEADER_FINGERPRINT_MATCH` | 0.40 | Same header *shape* after volatile values (dates, request ids, cache state) are stripped. Stack-level, not content-level. |
+| `PATH_CORROBORATION` | 0.32 | Two secondary paths return the same hashed content as the public site (`--deep`). Stronger than one page match, still content-based. |
+| `HEADER_ORDER_MATCH` | 0.18 | Same declared header ordering. Framework and proxy stacks often preserve it, but it is easy to imitate, so it only corroborates. |
 | `TITLE_MATCH` | 0.35 | `<title>` equality. Cheap, and copies are common. |
 | `REDIRECT_CHAIN_MATCH` | 0.35 | Same redirect targets — the app's routing, visible from outside. |
 | `ETAG_MATCH` | 0.30 | Same entity tag for a static asset: suggests the same build, but ETags are per-path and sometimes recycled. |
@@ -75,6 +78,7 @@ port 80 only server.
 | Kind | Weight | Reasoning |
 |---|---|---|
 | `CERT_TRANSPARENCY` | 0.30 | A certificate was once issued to a hostname resolving here. Strong historically, weak now — the host may have moved. |
+| `CERT_SAN_PIVOT` | 0.22 | The certificate names sibling hosts but not the exact target. It proves zone control or a shared deploy, not this host. |
 | `PASSIVE_DNS_HISTORY` | 0.28 | Same reasoning, different feed. |
 | `SPF_OR_MX_LEAK` | 0.22 | Mail servers bypass CDNs, so their IPs are often the same network as the origin. Often a *sibling*, not the web server itself. |
 | `SUBDOMAIN_UNIQUE_IP` | 0.20 | The IP serves exactly one name in the discovered set — the inverse of shared hosting. Weak but cheap. |

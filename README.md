@@ -8,7 +8,7 @@
 
 [![CI](https://github.com/vulnquest58/origintrace/actions/workflows/ci.yml/badge.svg)](https://github.com/vulnquest58/origintrace/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/vulnquest58/origintrace?style=flat-square)](https://github.com/vulnquest58/origintrace/releases/latest)
-[![Tests](https://img.shields.io/badge/tests-196%20passing-4de4a4?style=flat-square)](tests)
+[![Tests](https://img.shields.io/badge/tests-210%20passing-4de4a4?style=flat-square)](tests)
 [![Python](https://img.shields.io/badge/python-3.9%2B-45e3ff?style=flat-square)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-MIT-8d6bff?style=flat-square)](LICENSE)
 [![Dependencies](https://img.shields.io/badge/runtime%20deps-3-ffc557?style=flat-square)](pyproject.toml)
@@ -45,7 +45,7 @@ site?"* — which is precisely where false positives come from.
 | Failure mode | What most tools do | What origintrace does |
 | :--- | :--- | :--- |
 | **Catch-all vhost**<br>A server answering *any* hostname with the real page | Reports it as the origin | Probes a canary hostname; a match **disqualifies** the candidate |
-| **CDN edge node**<br>The proxy itself matching on content | Reports the CDN IP | Classifies against **3,133 CIDR ranges** first, then never probes an edge |
+| **CDN edge node**<br>The proxy itself matching on content | Reports the CDN IP | Classifies against **3,132 CIDR ranges** first, then never probes an edge |
 | **Parked / mirror page**<br>Looks similar, is not the site | Scores it as a match | Blended sequence + token similarity, threshold tuned on real pages |
 
 ---
@@ -68,7 +68,7 @@ passive indexes; without them the keyless sources still run.
 
 ```console
 $ origintrace --datasets
-cdn_networks     3133
+cdn_networks     3132
 waf_signatures   45
 hosting_asns     66
 ```
@@ -113,7 +113,7 @@ origintrace --explain 203.0.113.9 -d example.com
 ```
 
 <details>
-<summary><b>All 26 flags</b></summary>
+<summary><b>All flags</b></summary>
 
 | Flag | Meaning |
 | :--- | :--- |
@@ -122,9 +122,26 @@ origintrace --explain 203.0.113.9 -d example.com
 | `--extended` | advanced passive sources |
 | `--jarm` | active JARM-style TLS fingerprint (ten `ClientHello`s per host) |
 | `--progress` | stream each source's result to stderr as it completes |
+| `--passive`, `--no-probe` | DNS and third-party sources only; no target traffic |
+| `--proxy URL` | route HTTP through a proxy; raw TLS/JARM is skipped |
+| `--jitter SECONDS` | random delay before each HTTP request |
+| `--rate-limit RPS` | cap outbound requests per second |
+| `--cache-ttl SECONDS` | reuse DNS/HTTP answers within a run |
+| `--source-timeout SECONDS` | per-source timeout override |
+| `--fast` | lighter profile: no favicon/TLS-stack/JARM checks, smaller caps |
+| `--deep` | corroborate on up to two secondary site paths |
+| `--plugins` | load Python sources from env and entry points |
+| `--source-dir DIR` | load declarative YAML sources (repeatable) |
+| `--jarm-timeout SECONDS` | per-connection timeout for JARM (default 4) |
 | `--explain IP` | explain one IP from a previous run |
 | `--json` / `--markdown` | output format |
-| `--save DIR` | write both artefacts |
+| `--jsonl` / `--csv` | machine-readable candidate rows |
+| `--html` | self-contained HTML report |
+| `--httpx` / `--nuclei` | candidate URLs for `httpx` / `nuclei -l` |
+| `--save DIR` | write JSON and Markdown artefacts |
+| `--quiet` | suppress console output (pipeline mode) |
+| `--why-not` | name the missing signals when no origin is found |
+| `--fail-on MODE` | exit 2 on `origin` / `candidate`; `auto` keeps 0/1 |
 | `-v, --verbose` | list every candidate, not just the top few |
 | `--sub NAME` | extra subdomain hint (repeatable) |
 | `--hints` | try the built-in hint wordlist |
@@ -140,7 +157,15 @@ origintrace --explain 203.0.113.9 -d example.com
 | `--rules` | detect the stack from the rule library |
 | `--probe-rules` | **send** the rules' probe paths (off by default) |
 | `--datasets` | print dataset counts |
+| `--update-datasets` | refresh CDN ranges into the user data directory |
 | `--list-rules` | print the rule library |
+| `-l, --list FILE` | batch targets from a file |
+| `--state FILE` | JSON state for resume/diff (default `origintrace-state.json`) |
+| `--resume` | skip targets already completed in state |
+| `--watch [SECONDS]` | repeat the batch every N seconds (default 300) |
+| `--diff` | report changes since the previous state entry |
+| `--webhook URL` | POST a JSON event after each target |
+| `--webhook-on-change` | only POST after a diff change |
 | `--version` | print the version and exit |
 
 </details>
@@ -154,7 +179,7 @@ moment it lands instead of waiting for the slowest one.
 $ origintrace iana.org --extended --hints --progress
   [baseline    ] fetching https://iana.org/
   [baseline    ] 301 · 301 Moved Permanently
-  [discovery   ] 28 sources (22 advanced)
+  [discovery   ] 31 sources (25 advanced)
   [source:dns  ] 1 new address(es)
   [source:mx   ] 2 new address(es)
   ...
@@ -169,6 +194,75 @@ $ origintrace iana.org --extended --hints --progress
 
 Exact counts vary with DNS answers and upstream source availability.
 
+### Passive mode and operator safety
+
+`--passive` (alias `--no-probe`) removes every packet to the target and every
+candidate: no baseline fetch, no vhost/certificate probe, no favicon, no JARM.
+Only DNS and third-party indexes run, and target-facing sources (`robots.txt`,
+`sitemap.xml`, certificate SAN expansion) are skipped with a warning so the
+report cannot imply otherwise.
+
+```bash
+origintrace example.com --extended --passive
+```
+
+`--proxy URL` routes HTTP source and validation traffic through a proxy but raw
+TLS/JARM sockets bypass it, so those checks are explicitly skipped. Use
+`--jitter` and `--rate-limit` to spread requests, and `--cache-ttl` to reuse DNS
+and HTTP answers within a scan.
+
+### Pipeline outputs and automation
+
+```bash
+origintrace example.com --jsonl > candidates.jsonl
+origintrace example.com --csv   > candidates.csv
+origintrace example.com --html  > report.html
+origintrace example.com --httpx | httpx -silent
+origintrace -l targets.txt --state state.json --resume --diff --json
+origintrace -l targets.txt --watch 900 --webhook "$WEBHOOK_URL" --webhook-on-change
+```
+
+`--fail-on origin` exits `2` when an origin is claimed (`candidate` covers any
+validated candidate; `never` always exits `0`). `--resume` skips every target
+already recorded, `--diff` emits a human summary, and webhook failures never
+discard a scan.
+
+### Performance controls
+
+```bash
+origintrace example.com --fast --workers 12
+origintrace example.com --extended --cache-ttl 300 --rate-limit 5 --jitter 0.5
+```
+
+`--fast` disables favicon, TLS-stack, and JARM checks, caps candidates and hostnames, and
+shortens source timeouts. JARM is bounded by `--jarm-timeout` (default 4s per
+connection) because a black-holed probe should not multiply into a minute.
+
+### Plugins
+
+Plugins are explicit opt-in. Python sources can register themselves through the
+`origintrace.sources` entry-point group or the `ORIGINTRACE_PLUGINS`
+comma/semicolon/newline-separated module list; YAML feeds can be loaded with `--source-dir`.
+See [`docs/PLUGINS.md`](docs/PLUGINS.md) for the schema, network policy, and
+security rules.
+
+### Docker and GitHub Actions
+
+```bash
+docker run --rm ghcr.io/vulnquest58/origintrace:latest example.com --extended
+```
+
+```yaml
+- uses: vulnquest58/origintrace@v1.2.0
+  with:
+    target: example.com
+    args: "--extended --deep"
+    fail-on: never
+```
+
+The container runs as an unprivileged user. The action writes JSON and Markdown
+reports to `origintrace-report/` by default.
+
 ---
 
 ## How it works
@@ -178,7 +272,7 @@ Exact counts vary with DNS answers and upstream source availability.
    │ baseline │──▶│ discovery │──▶│classification│──▶│ validation │──▶│ scoring │
    └──────────┘   └───────────┘   └──────────────┘   └────────────┘   └─────────┘
         │              │                  │                  │              │
-   public page    up to 31          CDN lookup         cert SAN,      saturating
+   public page    up to 35          CDN lookup         cert SAN,      saturating
    = reference    passive sources,  (skip edges)       ASN, WAF,      evidence
    for compare    no target traffic                     vhost, JARM    → verdict
 ```
@@ -186,7 +280,7 @@ Exact counts vary with DNS answers and upstream source availability.
 | Stage | What happens | Why it is ordered this way |
 | :--- | :--- | :--- |
 | **Baseline** | Fetch the public page | Without a reference, there is nothing to compare against — comparing against nothing is how a parking page gets reported as an origin |
-| **Discovery** | Up to 31 passive sources (27 keyless), zero packets to the target | Keeps the scan quiet and inside programs that forbid active scanning of ancillary hosts |
+| **Discovery** | Up to 35 passive sources (30 keyless), zero packets to the target | Keeps the scan quiet and inside programs that forbid active scanning of ancillary hosts |
 | **Classification** | CDN lookup and candidate prioritisation | A Cloudflare edge never needs a vhost probe; skipping it saves most of the runtime |
 | **Validation** | Per candidate: ASN/hosting, certificate, vhost/WAF, favicon, TLS/JARM | Each check answers one narrow question and returns *evidence*, not a boolean |
 | **Scoring** | Saturating combination → verdict | Scoring reads evidence, so it must run last |
@@ -257,6 +351,8 @@ Full reasoning for every weight is in [`docs/EVIDENCE-MODEL.md`](docs/EVIDENCE-M
 | **urlscan / HackerTarget / RapidDNS** | public observations and DNS indexes | `--extended` |
 | **subdomain.center / ThreatMiner** | aggregated subdomain and passive-DNS feeds | `--extended` |
 | **Reverse-IP / Wayback** | neighbours on the same address and pre-CDN hostnames | `--extended` |
+| **AnubisDB / Common Crawl / Mnemonic** | additional keyless passive indexes | `--extended` |
+| **Netlas** | a keyed index for indexed domains | `--extended` |
 | **SecurityTrails / VirusTotal / Shodan / OTX** | larger commercial indexes when a key is present | `--extended` |
 
 ### Active validation — one `GET /` per candidate
@@ -269,6 +365,9 @@ Full reasoning for every weight is in [`docs/EVIDENCE-MODEL.md`](docs/EVIDENCE-M
 | Content similarity | Is the page the same, after stripping nonces? |
 | Favicon hash | Same icon? Survives CDNs and content edits. |
 | Header fingerprint | Same stack, after removing volatile headers? |
+| Header order | Same header ordering, a cheap stack corroborator? |
+| Path corroboration | Same content on two secondary paths? (`--deep` only) |
+| Certificate SAN pivot | Sibling names but no exact target match? |
 | Title match | Same `<title>`? |
 | **TLS stack fingerprint** | Same negotiated version / cipher / ALPN? |
 | **JARM-style fingerprint** | Same answer to ten deliberately unusual `ClientHello`s? |
@@ -367,7 +466,7 @@ router's `200 OK` becomes a finding.
 
 | Dataset | Entries | Source |
 | :--- | ---: | :--- |
-| CDN CIDR ranges | 3,133 networks / 15 providers | published provider ranges |
+| CDN CIDR ranges | 3,132 networks / 15 providers | published provider ranges |
 | WAF signatures | 45 vendors | header names, header **values**, cookies, body markers |
 | Hosting ASNs | 66 providers | shared-hosting / cloud ASNs; live ASN lookup via Team Cymru DNS |
 
@@ -375,6 +474,19 @@ Two WAF files ship: `waf_signatures.json` matches header *names*;
 `waf_signatures_extra.json` layers header *value* rules on top, because most
 vendors identify themselves in `server` or `via`. Keeping them separate makes the
 provenance of every added rule obvious.
+
+CDN detection uses both the merged ranges and the CNAME chain. A hostname ending
+in `cloudfront.net`, `fastly.net`, `akamaiedge.net`, or another known provider
+suffix is classified even when its address is missing from the static ranges.
+Refresh the address data without upgrading the package:
+
+```bash
+origintrace --update-datasets
+```
+
+The update writes `~/.origintrace/cdn_ip_ranges.json` atomically; set
+`ORIGINTRACE_CDN_DATASET` to choose another path. Invalid ranges are skipped and
+logged rather than taking the scan down.
 
 ---
 
@@ -384,7 +496,7 @@ provenance of every added rule obvious.
 pytest
 ```
 
-**196 tests, all offline.** The network is faked at the module boundary, so the
+**210 tests, all offline.** The network is faked at the module boundary, so the
 suite proves *decision logic* rather than your internet connection — and the
 weights are pinned, so an accidental change to the scoring model fails the build.
 
@@ -395,6 +507,7 @@ weights are pinned, so an accidental change to the scoring model fails the build
 | JARM | 20 | packet lengths, mandatory 1.3 extensions, ServerHello parsing |
 | Pipeline & CLI | 43 | stage order, CDN skip, baseline comparisons, report formats, flags |
 | Sources & safety | 50 | passive parsers, keyed credentials, ASN lookup, non-routable guard |
+| Roadmap features | 14 | passive mode, runtime policy, outputs, state/diff, plugins |
 | WAF & rules | 48 | 20 vendors, 6 CDN ranges, rule-library detection |
 
 ---
@@ -405,21 +518,26 @@ weights are pinned, so an accidental change to the scoring model fails the build
 origintrace/
 ├── models.py      data model: Candidate, Evidence, Verdict, ScanContext
 ├── evidence.py    weights, saturation, classification
-├── intel.py       CDN / WAF / hosting datasets
+├── runtime.py     network policy: passive, proxy, jitter, rate limit, cache
+├── hashes.py      MurmurHash3 / favicon hashing
+├── intel.py       CDN / WAF / hosting datasets and CNAME providers
 ├── discover.py    passive source driver + non-routable guard
-├── sources.py     advanced passive sources (SPF, CSP, robots, wayback, …)
+├── sources.py     passive sources (SPF, CSP, robots, Anubis, Common Crawl, …)
 ├── probe.py       HTTP, TLS, DNS primitives
 ├── tlsfp.py       TLS stack fingerprinting (negotiated parameters)
 ├── jarm.py        JARM-style active fingerprint (ten crafted ClientHellos)
-├── validate.py    certificate identity, vhost behaviour, similarity
+├── validate.py    certificate identity, vhost behaviour, path corroboration
 ├── rules.py       YAML detection engine
 ├── pipeline.py    stage orchestration + live progress
-├── report.py      console / JSON / Markdown
-├── cli.py         argument parsing
+├── report.py      console / JSON / JSONL / CSV / HTML / tool output
+├── automation.py  batch state, resume, diff, webhooks
+├── datasets.py    refreshable CDN range updater
+├── plugins.py     Python / YAML source extensions
+├── cli.py         argument parsing and batch orchestration
 ├── data/          shipped datasets
 └── rules/         25 YAML rules
-tests/             196 offline tests
-docs/              architecture, evidence model, troubleshooting, and launch kit
+tests/             210 offline tests
+docs/              architecture, evidence model, plugins, troubleshooting, launch kit
 ```
 
 ---
@@ -431,7 +549,7 @@ docs/              architecture, evidence model, troubleshooting, and launch kit
   of inventing one.
 - **JARM is not byte-compatible** with the reference implementation — see above.
 - **No live test against a target with a genuinely leaked origin.** Those require
-  a target you are authorised on; the logic is pinned by 196 offline tests and
+  a target you are authorised on; the logic is pinned by 210 offline tests and
   validated against hosts that *do* and *do not* leak.
 - **Wildcard DNS** targets resolve everything to one address, and `--max` caps
   the work but cannot tell which candidate is real.
