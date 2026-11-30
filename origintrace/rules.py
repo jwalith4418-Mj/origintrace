@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
-from origintrace import __version__
+from origintrace import __version__, runtime
 from origintrace.models import Finding
 
 logger = logging.getLogger("origintrace.rules")
@@ -231,6 +231,9 @@ def probe_rules(rule: Rule, base_url: str, timeout: float = 6.0,
     """
     import httpx
 
+    policy = runtime.current()
+    if policy.passive:
+        return []
     findings: List[Finding] = []
     base = base_url.rstrip("/")
 
@@ -238,13 +241,16 @@ def probe_rules(rule: Rule, base_url: str, timeout: float = 6.0,
 
     try:
         with httpx.Client(timeout=timeout, verify=False, trust_env=False,
-                          follow_redirects=False) as client:
+                          follow_redirects=False,
+                          proxy=policy.proxy or None) as client:
             for spec in rule.probes[:max_paths]:
                 url = f"{base}{spec.path}"
                 try:
+                    runtime.wait()
                     response = client.request(
                         spec.method, url,
-                        headers={"User-Agent": f"origintrace/{__version__}",
+                        headers={"User-Agent": policy.user_agent
+                                 or f"origintrace/{__version__}",
                                  **spec.headers},
                         content=spec.body.encode() if spec.body else None,
                     )
@@ -281,8 +287,11 @@ def _soft_404(base: str, timeout: float) -> str:
     """Body of a deliberately non-existent path, used to suppress router noise."""
     import uuid
     import httpx
+    policy = runtime.current()
     try:
-        with httpx.Client(timeout=timeout, verify=False, trust_env=False) as client:
+        runtime.wait()
+        with httpx.Client(timeout=timeout, verify=False, trust_env=False,
+                          proxy=policy.proxy or None) as client:
             response = client.get(f"{base}/origintrace-{uuid.uuid4().hex[:8]}")
             return response.text[:4096]
     except Exception:  # noqa: BLE001

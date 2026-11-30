@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from typing import Callable, Dict, Iterable, Iterator, List, Set, Tuple
 
-from origintrace import __version__, probe
+from origintrace import __version__, probe, runtime
 from origintrace.sources import _clean
 
 logger = logging.getLogger("origintrace.discover")
@@ -45,16 +45,29 @@ def _http_json(url: str, timeout: float = 8.0):
     ``trust_env=False`` matters: a corporate proxy would otherwise silently
     answer for any host, and the tool would report the proxy's IP as an origin.
     """
+    policy = runtime.current()
+    timeout = policy.source_timeout or timeout
+    cache_key = ("discover", url)
+    cached = runtime.cache_get(cache_key)
+    if cached is not None:
+        return cached
     try:
         import httpx
+        runtime.wait()
         with httpx.Client(
                 timeout=timeout, trust_env=False,
-                headers={"User-Agent": f"origintrace/{__version__}"},
+                proxy=policy.proxy or None,
+                headers={
+                    "User-Agent": policy.user_agent
+                    or f"origintrace/{__version__}",
+                },
         ) as client:
             response = client.get(url)
             if response.status_code != 200:
                 return None
-            return response.json()
+            value = response.json()
+            runtime.cache_set(cache_key, value)
+            return value
     except Exception as exc:  # noqa: BLE001
         logger.debug("source request failed %s: %s", url, exc)
         return None
@@ -301,8 +314,11 @@ def extended_sources(headers: dict, credentials=None, body: str = "") -> List[So
 
     creds = credentials or Credentials.from_env()
     wired: List[Source] = []
+    passive = runtime.current().passive
 
     for spec in advanced.PASSIVE_SOURCES:
+        if passive and spec.target_facing:
+            continue
         if spec.name == "csp":
             if headers:
                 wired.append(Source(

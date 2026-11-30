@@ -73,13 +73,17 @@ class EvidenceKind(str, Enum):
     CONTENT_SIMILAR = "content_similar"
     TITLE_MATCH = "title_match"
     FAVICON_MATCH = "favicon_match"
+    FAVICON_MMH3_MATCH = "favicon_mmh3_match"
     HEADER_FINGERPRINT_MATCH = "header_fingerprint_match"
     ETAG_MATCH = "etag_match"
     REDIRECT_CHAIN_MATCH = "redirect_chain_match"
+    HEADER_ORDER_MATCH = "header_order_match"
+    PATH_CORROBORATION = "path_corroboration"
 
     # Provenance: where the candidate came from.
     PASSIVE_DNS_HISTORY = "passive_dns_history"
     CERT_TRANSPARENCY = "cert_transparency"
+    CERT_SAN_PIVOT = "cert_san_pivot"
     SPF_OR_MX_LEAK = "spf_or_mx_leak"
     SUBDOMAIN_UNIQUE_IP = "subdomain_unique_ip"
     OPERATOR_SUPPLIED = "operator_supplied"
@@ -202,6 +206,14 @@ class Candidate:
     title: str = ""
     status_code: int = 0
 
+    #: Names read from the candidate's certificate, used for SAN pivots.
+    cert_sans: List[str] = field(default_factory=list)
+
+    #: Response header order and favicon pivot values, kept for the report.
+    header_order: str = ""
+    favicon_mmh3: str = ""
+    path_matches: List[str] = field(default_factory=list)
+
     def add(self, evidence: Evidence) -> "Candidate":
         """Attach an observation. Returning ``self`` keeps module code linear."""
         self.evidence.append(evidence)
@@ -230,6 +242,10 @@ class Candidate:
             "scheme": self.scheme,
             "title": self.title,
             "status_code": self.status_code,
+            "cert_sans": list(self.cert_sans),
+            "header_order": self.header_order,
+            "favicon_mmh3": self.favicon_mmh3,
+            "path_matches": list(self.path_matches),
             "discovered_by": list(self.discovered_by),
             "evidence": [item.to_dict() for item in self.evidence],
         }
@@ -312,9 +328,15 @@ class ScanContext:
     baseline_status: int = 0
     baseline_headers: Dict[str, str] = field(default_factory=dict)
     baseline_favicon: str = ""
+    baseline_favicon_mmh3: str = ""
     baseline_body_hash: str = ""
     baseline_hfp: str = ""
+    baseline_header_order: str = ""
     baseline_cert_sha256: str = ""
+    baseline_paths: Dict[str, str] = field(default_factory=dict)
+
+    #: CDN provider inferred from the target's CNAME, when available.
+    cdn_provider: str = ""
 
     candidates: Dict[str, Candidate] = field(default_factory=dict)
     verdicts: List[Verdict] = field(default_factory=list)
@@ -380,8 +402,12 @@ class ScanContext:
                 "title": self.baseline_title,
                 "status": self.baseline_status,
                 "favicon": self.baseline_favicon,
+                "favicon_mmh3": self.baseline_favicon_mmh3,
                 "header_fingerprint": self.baseline_hfp,
+                "header_order": self.baseline_header_order,
                 "certificate_sha256": self.baseline_cert_sha256,
+                "paths": dict(self.baseline_paths),
+                "cdn_provider": self.cdn_provider,
             },
             "stats": dict(self.stats),
             "warnings": list(self.warnings),

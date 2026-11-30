@@ -24,8 +24,9 @@ from typing import Iterable, List, Optional
 
 from origintrace import discover as discovery
 from origintrace import evidence as scoring
-from origintrace import intel, probe, validate
+from origintrace import intel, probe, runtime, validate
 from origintrace.credentials import Credentials
+from origintrace.hashes import favicon_hash
 from origintrace.models import (
     Candidate,
     Evidence,
@@ -62,8 +63,24 @@ class Options:
     #: Run the advanced passive sources (SPF, robots, CSP, wayback, reverse-IP).
     extended: bool = False
 
+    #: Never send a request to the target or a candidate. DNS and third-party
+    #: passive sources are still used, so a scan remains useful for OPSEC.
+    passive: bool = False
+
+    #: Stop active JARM probes after this many seconds per host.
+    jarm_timeout: float = 4.0
+
+    #: Confirm matches against multiple paths and certificate SAN pivots.
+    corroborate: bool = False
+
     #: Extra subdomain hints to resolve.
     subdomains: List[str] = field(default_factory=list)
+
+    #: Load Python/entry-point sources (explicit opt-in).
+    plugins: bool = False
+
+    #: Directories containing declarative YAML sources.
+    source_dirs: List[str] = field(default_factory=list)
 
     #: Network timeout for HTTP probes.
     timeout: float = 8.0
@@ -100,6 +117,13 @@ def _emit(options: Options, stage: str, message: str) -> None:
 
 def _baseline(context: ScanContext, options: Options) -> None:
     """Fetch the public page and store what later stages compare against."""
+    if options.passive:
+        context.stats["passive"] = 1
+        context.warn(
+            "passive mode: no baseline request was sent; header, HTML, "
+            "favicon and path comparisons are unavailable"
+        )
+        return
     response = probe.baseline(context.target, timeout=options.timeout)
     context.baseline_status = response.status
     context.baseline_title = response.title
@@ -111,16 +135,19 @@ def _baseline(context: ScanContext, options: Options) -> None:
     context.stats["_baseline_body_len"] = len(response.body)
     setattr(context, "_baseline_body", response.body)
     context.baseline_hfp = response.header_fingerprint()
+    context.baseline_header_order = response.header_order_fingerprint()
 
     # The public edge's certificate is a useful baseline: a stale or undisclosed
     # CDN address often presents the exact same certificate while serving a
-    # default page. That combination is an edge node, not an origin.
-    for ip in probe.resolve(context.target, "A")[:1]:
-        certificate = probe.certificate(ip, context.target,
-                                        timeout=options.timeout)
-        if certificate.ok and certificate.sha256:
-            context.baseline_cert_sha256 = certificate.sha256
-            break
+    # default page. That combination is an edge node, not an origin. Raw TLS
+    # sockets bypass an HTTP proxy, so this check is skipped when one is set.
+    if options.tls and not runtime.current().proxy:
+        for ip in probe.resolve(context.target, "A")[:1]:
+            certificate = probe.certificate(ip, context.target,
+                                            timeout=options.timeout)
+            if certificate.ok and certificate.sha256:
+                context.baseline_cert_sha256 = certificate.sha256
+                break
 
     if not response.ok:
         context.warn(
@@ -131,37 +158,97 @@ def _baseline(context: ScanContext, options: Options) -> None:
 
     # Favicon is part of the baseline because it is the strongest cheap signal.
     if options.favicon:
-        icon = _fetch_favicon(context.target, options.timeout)
+        icon, pivot = _fetch_favicon(context.target, options.timeout)
         if icon:
             context.baseline_favicon = icon
+            context.baseline_favicon_mmh3 = pivot
+
+    if options.corroborate:
+        _baseline_paths(context, options)
 
     context.bump("baseline_ok")
 
 
-def _fetch_favicon(target: str, timeout: float) -> str:
+def _fetch_favicon(target: str, timeout: float) -> tuple:
     import hashlib
     import httpx
     base = target if "://" in target else f"https://{target}"
+    policy = runtime.current()
     try:
-        with httpx.Client(timeout=timeout, verify=False, trust_env=False) as client:
+        runtime.wait()
+        with httpx.Client(timeout=timeout, verify=False, trust_env=False,
+                          proxy=policy.proxy or None) as client:
             response = client.get(f"{base.rstrip('/')}/favicon.ico")
             if response.status_code == 200 and response.content:
-                return hashlib.sha256(response.content).hexdigest()[:16]
+                return (hashlib.sha256(response.content).hexdigest()[:16],
+                        favicon_hash(response.content))
     except Exception:  # noqa: BLE001
         pass
-    return ""
+    return "", ""
+
+
+def _baseline_paths(context: ScanContext, options: Options) -> None:
+    """Capture up to two secondary paths for deeper candidate corroboration."""
+    import re
+    from urllib.parse import urlparse
+
+    body = getattr(context, "_baseline_body", "") or ""
+    paths: List[str] = []
+    skip_ext = (".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".svg",
+                ".webp", ".ico", ".woff", ".woff2", ".ttf", ".map", ".pdf")
+    for href in re.findall(r"""href=["']([^"'#]+)["']""", body, re.I):
+        parsed = urlparse(href)
+        if parsed.scheme or parsed.netloc:
+            if parsed.netloc and parsed.netloc.split(":")[0].lower() != \
+                    context.target.lower():
+                continue
+        path = parsed.path or ""
+        if not path.startswith("/") or path == "/":
+            continue
+        if path.lower().endswith(skip_ext):
+            continue
+        if path not in paths:
+            paths.append(path)
+        if len(paths) >= 2:
+            break
+
+    if not paths:
+        paths = ["/robots.txt"]
+
+    scheme = "https"
+    for path in paths[:2]:
+        response = probe.fetch(
+            f"{scheme}://{context.target}{path}",
+            timeout=min(options.timeout, 6.0),
+            verify_tls=False,
+        )
+        if response.ok and response.status == 200 and len(response.body) >= 40:
+            context.baseline_paths[path] = response.body_hash
+    if context.baseline_paths:
+        _emit(options, "baseline",
+              f"{len(context.baseline_paths)} secondary path(s) retained "
+              "for corroboration")
 
 
 def _classify(candidates: Iterable[Candidate], context: ScanContext) -> None:
     """Attach CDN facts so downstream stages can skip edge nodes."""
     for candidate in candidates:
         owner = intel.cdn_owner(candidate.ip)
+        source = "intel"
+        if not owner and context.cdn_provider:
+            trail = " ".join(candidate.discovered_by).lower()
+            if "current a record" in trail or "current aaaa record" in trail:
+                # The target itself is a CNAME to this provider, so the serving
+                # addresses are edge nodes even if a new POP range is not in the
+                # static dataset yet.
+                owner = context.cdn_provider
+                source = "cname"
         candidate.is_cdn = owner is not None
         candidate.cdn_name = owner or ""
         if owner:
             candidate.add(Evidence(
                 kind=EvidenceKind.HOSTED_ON_CDN,
-                source="intel",
+                source=source,
                 confidence=1.0,
                 details={"provider": owner},
             ))
@@ -240,12 +327,32 @@ def run(context: ScanContext, options: Optional[Options] = None) -> ScanContext:
     """Execute the full pipeline for ``context.target``."""
     options = options or Options()
     started = time.monotonic()
+    context.cdn_provider = intel.cdn_from_chain(
+        probe.cname_chain(context.target)) or ""
+    if context.cdn_provider:
+        _emit(options, "classify",
+              f"target CNAME points at {context.cdn_provider}")
 
     # ── 1. baseline ─────────────────────────────────────────────────────────
-    _emit(options, "baseline", f"fetching https://{context.target}/")
+    if options.passive:
+        _emit(options, "baseline", "skipped (passive mode)")
+    else:
+        _emit(options, "baseline", f"fetching https://{context.target}/")
     _baseline(context, options)
-    _emit(options, "baseline",
-          f"{context.baseline_status} · {context.baseline_title[:50] or '(no title)'}")
+    if not options.passive:
+        _emit(options, "baseline",
+              f"{context.baseline_status} · {context.baseline_title[:50] or '(no title)'}")
+    else:
+        if options.extended:
+            context.warn(
+                "passive mode: target-facing sources (robots, sitemap, cert SAN) "
+                "were skipped"
+            )
+        if options.jarm or options.tlsfp or options.tls or options.favicon:
+            context.warn(
+                "passive mode: certificate, TLS-stack, JARM, and favicon "
+                "validation were skipped"
+            )
 
     # ── 2. discovery ────────────────────────────────────────────────────────
     subdomains = list(options.subdomains)
@@ -263,6 +370,21 @@ def run(context: ScanContext, options: Optional[Options] = None) -> ScanContext:
             credentials=options.credentials,
             body=getattr(context, "_baseline_body", ""),
         ))
+    if options.plugins or options.source_dirs:
+        from origintrace import plugins
+
+        custom = []
+        if options.plugins:
+            custom.extend(plugins.load_sources([]))
+        if options.source_dirs:
+            custom.extend(plugins.load_yaml_sources(options.source_dirs))
+        for spec in custom:
+            if options.passive and spec.target_facing:
+                continue
+            sources.append(_discovery.Source(
+                spec.name, spec.collect, requires=spec.requires,
+                purpose=spec.purpose,
+            ))
     context.stats["sources_total"] = len(sources) + (1 if subdomains else 0)
     _emit(options, "discovery",
           f"{context.stats['sources_total']} sources "
@@ -326,17 +448,29 @@ def run(context: ScanContext, options: Optional[Options] = None) -> ScanContext:
           f"{context.stats.get('non_cdn', 0)} direct")
 
     # ── 4. validation ───────────────────────────────────────────────────────
+    proxied = bool(runtime.current().proxy)
+    if proxied and (options.jarm or options.tlsfp or options.tls):
+        context.warn(
+            "proxy configured: raw TLS certificate/JARM/TLS-stack checks are "
+            "skipped because they bypass the proxy"
+        )
+
     baseline_fp = None
-    if options.tlsfp:
+    if options.tlsfp and not options.passive and not proxied:
         baseline_fp = _baseline_fingerprint(context, options)
 
     baseline_jarm = None
-    if options.jarm:
+    if options.jarm and not options.passive and not proxied:
         baseline_jarm = _jarm_baseline(context, options)
 
     to_probe: List[Candidate] = []
     for candidate in candidates:
-        if candidate.is_cdn:
+        if options.passive:
+            if options.asn:
+                _enrich_asn(candidate, options)
+            context.bump("skipped_passive")
+            _emit(options, "validate", f"{candidate.ip}  skipped (passive)")
+        elif candidate.is_cdn:
             # Still scored, but not probed: an edge node answers for thousands of
             # sites, so a match would be meaningless and the request pointless.
             context.bump("skipped_edge")
@@ -348,12 +482,16 @@ def run(context: ScanContext, options: Optional[Options] = None) -> ScanContext:
         before = len(candidate.evidence)
         if options.asn:
             _enrich_asn(candidate, options)
-        validate.validate(candidate, context, with_tls=options.tls,
-                          with_favicon=options.favicon,
-                          timeout=options.timeout)
-        if options.tlsfp:
+        validate.validate(
+            candidate, context,
+            with_tls=options.tls and not proxied,
+            with_favicon=options.favicon,
+            with_corroboration=options.corroborate,
+            timeout=options.timeout,
+        )
+        if options.tlsfp and not proxied:
             _fingerprint_candidate(candidate, context, baseline_fp, options)
-        if options.jarm:
+        if options.jarm and not proxied:
             _jarm_candidate(candidate, context, baseline_jarm, options)
         return candidate, before
 
@@ -451,7 +589,7 @@ def _jarm_baseline(context: ScanContext, options: Options):
     """Fingerprint the public endpoint with the active JARM probes."""
     from origintrace import jarm
 
-    result = jarm.fingerprint(context.target, timeout=options.timeout)
+    result = jarm.fingerprint(context.target, timeout=min(options.timeout, options.jarm_timeout))
     if result.ok:
         context.stats["baseline_jarm"] = 1  # type: ignore[assignment]
         _emit(options, "jarm", f"baseline {result.fingerprint[:24]}…")
@@ -473,8 +611,11 @@ def _jarm_candidate(candidate: Candidate, context: ScanContext, baseline,
     if baseline is None or not baseline.ok:
         return
 
-    result = jarm.fingerprint(candidate.ip, timeout=options.timeout,
-                              server_name=context.target)
+    result = jarm.fingerprint(
+        candidate.ip,
+        timeout=min(options.timeout, options.jarm_timeout),
+        server_name=context.target,
+    )
     if not jarm.compare(baseline.fingerprint, result.fingerprint):
         return
 

@@ -33,6 +33,8 @@ import struct
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
+from origintrace import runtime
+
 logger = logging.getLogger("origintrace.jarm")
 
 #: Cipher suites referenced by the probe definitions.
@@ -381,6 +383,7 @@ def build_client_hello(tls_version: str, cipher_list: str, order: str,
 
 def _send_and_read(host: str, port: int, packet: bytes, timeout: float) -> bytes:
     """Send one probe and return the raw first response."""
+    runtime.wait()
     try:
         with socket.create_connection((host, port), timeout=timeout) as sock:
             sock.settimeout(timeout)
@@ -456,6 +459,13 @@ def fingerprint(host: str, port: int = 443, timeout: float = 8.0,
     and the candidate must send the same SNI or they are not comparable.
     """
     result = JarmResult(host=host, port=port)
+    policy = runtime.current()
+    if policy.passive:
+        result.error = "passive mode: raw JARM probes are disabled"
+        return result
+    if policy.proxy:
+        result.error = "proxy configured: raw JARM probes are disabled"
+        return result
     sni = server_name or host
 
     answers: List[str] = []

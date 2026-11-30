@@ -26,6 +26,8 @@ import ssl
 from dataclasses import dataclass, field
 from typing import Dict, List
 
+from origintrace import runtime
+
 logger = logging.getLogger("origintrace.tlsfp")
 
 
@@ -113,7 +115,15 @@ def fingerprint(ip: str, server_name: str, port: int = 443,
                 timeout: float = 6.0) -> TlsFingerprint:
     """Negotiate TLS with ``ip`` for ``server_name`` and record the parameters."""
     result = TlsFingerprint()
+    policy = runtime.current()
+    if policy.passive:
+        result.error = "passive mode: raw TLS probes are disabled"
+        return result
+    if policy.proxy:
+        result.error = "proxy configured: raw TLS stack probes are disabled"
+        return result
 
+    runtime.wait()
     try:
         with socket.create_connection((ip, port), timeout=timeout) as raw:
             with _context(alpn=True).wrap_socket(

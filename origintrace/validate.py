@@ -23,7 +23,8 @@ import logging
 import re
 from typing import Dict, List, Optional, Tuple
 
-from origintrace import intel, probe
+from origintrace import intel, probe, runtime
+from origintrace.hashes import favicon_hash
 from origintrace.models import Candidate, Evidence, EvidenceKind, ScanContext
 
 logger = logging.getLogger("origintrace.validate")
@@ -70,8 +71,11 @@ def tls_identity(candidate: Candidate, domain: str,
         logger.debug("no certificate from %s: %s", candidate.ip, cert.error)
         return []
 
+    names = list(cert.sans or ([cert.subject_cn] if cert.subject_cn else []))
+    candidate.cert_sans = names
+
     found: List[Evidence] = []
-    for name in cert.sans or ([cert.subject_cn] if cert.subject_cn else []):
+    for name in names:
         hit, kind = _domain_matches(name, domain)
         if not hit:
             continue
@@ -107,6 +111,24 @@ def tls_identity(candidate: Candidate, domain: str,
             details={"sha256": cert.sha256,
                      "note": "same certificate as the public endpoint"},
         ))
+
+    if not found:
+        # A certificate with no name for the target but with a sibling under the
+        # target's suffix is a pivot, not proof: shared certificates are common.
+        # It is deliberately weighted below the identity checks.
+        pivots = sorted({
+            name.lower().rstrip(".")
+            for name in names
+            if name.lower().rstrip(".").endswith("." + domain.lower())
+            or domain.lower().endswith("." + name.lower().rstrip("."))
+        })
+        if pivots:
+            found.append(Evidence(
+                kind=EvidenceKind.CERT_SAN_PIVOT,
+                source="tls",
+                confidence=0.6,
+                details={"sans": pivots[:8], "sha256": cert.sha256},
+            ))
     return found
 
 
@@ -226,6 +248,16 @@ def vhost_behaviour(candidate: Candidate, context: ScanContext,
             kind=EvidenceKind.HEADER_FINGERPRINT_MATCH,
             source="vhost",
             confidence=1.0,
+        ))
+
+    candidate.header_order = response.header_order_fingerprint()
+    if context.baseline_header_order and \
+            candidate.header_order == context.baseline_header_order:
+        found.append(Evidence(
+            kind=EvidenceKind.HEADER_ORDER_MATCH,
+            source="vhost",
+            confidence=0.7,
+            details={"headers": response.header_order[:12]},
         ))
 
     etag = (response.headers.get("etag") or "").strip()
@@ -359,13 +391,22 @@ def favicon(candidate: Candidate, context: ScanContext,
     if not response.ok or not response.content:
         return None
     digest = hashlib.sha256(response.content).hexdigest()[:16]
+    pivot = favicon_hash(response.content)
+    candidate.favicon_mmh3 = pivot
 
     if digest == context.baseline_favicon:
         return Evidence(
             kind=EvidenceKind.FAVICON_MATCH,
             source="favicon",
             confidence=1.0,
-            details={"hash": digest},
+            details={"hash": digest, "mmh3": pivot},
+        )
+    if context.baseline_favicon_mmh3 and pivot == context.baseline_favicon_mmh3:
+        return Evidence(
+            kind=EvidenceKind.FAVICON_MMH3_MATCH,
+            source="favicon",
+            confidence=0.9,
+            details={"mmh3": pivot},
         )
     return None
 
@@ -375,8 +416,48 @@ def favicon(candidate: Candidate, context: ScanContext,
 # ══════════════════════════════════════════════════════════════════════════════
 
 
+def path_corroboration(candidate: Candidate, context: ScanContext,
+                       timeout: float = 8.0) -> Optional[Evidence]:
+    """Compare the same secondary pages against the public baseline.
+
+    A single matching home page can be a mirror, a parked page with shared
+    markup, or a catch-all. Two independent paths matching byte-for-byte (after
+    whitespace normalisation) make that explanation much less likely. The cost
+    is one GET per retained path, so the caller opts in and the baseline keeps
+    at most two paths.
+    """
+    if not context.baseline_paths:
+        return None
+
+    scheme = candidate.scheme or "https"
+    matched: List[str] = []
+    for path, expected in context.baseline_paths.items():
+        response = probe.probe_vhost(candidate.ip, context.vhost, scheme=scheme,
+                                     timeout=timeout, path=path)
+        if not response.ok or response.status != 200:
+            continue
+        if response.body_hash != expected:
+            continue
+        matched.append(path)
+        if len(matched) >= 2:
+            break
+
+    if not matched:
+        return None
+
+    candidate.path_matches = matched
+    return Evidence(
+        kind=EvidenceKind.PATH_CORROBORATION,
+        source="paths",
+        confidence=min(1.0, 0.7 + 0.15 * len(matched)),
+        details={"paths": matched,
+                 "note": "secondary pages match the public baseline"},
+    )
+
+
 def validate(candidate: Candidate, context: ScanContext,
              with_tls: bool = True, with_favicon: bool = True,
+             with_corroboration: bool = False,
              timeout: float = 8.0) -> Candidate:
     """Run every validation check for one candidate and attach the evidence."""
     if with_tls:
@@ -392,6 +473,13 @@ def validate(candidate: Candidate, context: ScanContext,
             and not candidate.has(EvidenceKind.DEFAULT_PAGE) \
             and not candidate.has(EvidenceKind.UNREACHABLE):
         item = favicon(candidate, context, timeout=timeout)
+        if item:
+            candidate.add(item)
+
+    if with_corroboration and not candidate.has(EvidenceKind.CATCH_ALL_VHOST) \
+            and not candidate.has(EvidenceKind.DEFAULT_PAGE) \
+            and not candidate.has(EvidenceKind.UNREACHABLE):
+        item = path_corroboration(candidate, context, timeout=timeout)
         if item:
             candidate.add(item)
 

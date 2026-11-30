@@ -16,6 +16,7 @@ network: tests inject a fake ``fetch`` callable.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import logging
 import re
@@ -25,6 +26,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 from urllib.parse import urlparse
+
+from origintrace import runtime
 
 logger = logging.getLogger("origintrace.probe")
 
@@ -52,6 +55,7 @@ class Response:
     ip: str = ""
     status: int = 0
     headers: Dict[str, str] = field(default_factory=dict)
+    header_order: List[str] = field(default_factory=list)
     body: str = ""
     content: bytes = b""
     error: str = ""
@@ -101,6 +105,18 @@ class Response:
             if k.lower() not in skip
         )
         return hashlib.sha256("|".join(parts).encode()).hexdigest()[:16]
+
+    def header_order_fingerprint(self) -> str:
+        """Digest of response header names in the order the server sent them.
+
+        This is a weak signal on its own and is weighted accordingly. It is
+        useful as corroboration because a reverse proxy and its origin often
+        order the same headers differently even when the values match.
+        """
+        names = [str(name).lower() for name in self.header_order]
+        if not names:
+            names = [str(name).lower() for name in self.headers]
+        return hashlib.sha256("|".join(names).encode()).hexdigest()[:16]
 
     @property
     def cookies(self) -> List[str]:
@@ -163,14 +179,22 @@ def fetch(
     """
     import httpx
 
+    policy = runtime.current()
+    if policy.passive:
+        return Response(url=url, ip=connect_ip or "",
+                        error="passive mode: HTTP requests disabled")
+
     parsed = urlparse(url)
     host = parsed.hostname or ""
+    cache_key = ("http", url, host_header or "", connect_ip or "",
+                 bool(verify_tls))
+    cached = runtime.cache_get(cache_key)
+    if cached is not None:
+        return copy.deepcopy(cached)
+
+    headers = {"User-Agent": policy.user_agent or USER_AGENT, "Accept": "*/*"}
     if host_header:
         # httpx sets Host from the URL; a custom Host needs an explicit header.
-        pass
-
-    headers = {"User-Agent": USER_AGENT, "Accept": "*/*"}
-    if host_header:
         headers["Host"] = host_header
 
     response = Response(url=url, ip=connect_ip or host)
@@ -179,6 +203,7 @@ def fetch(
         # Force the TCP destination while keeping SNI/Host for the vhost.
         extensions["sni_hostname"] = host_header or host
 
+    runtime.wait()
     try:
         with httpx.Client(
             timeout=timeout,
@@ -186,6 +211,7 @@ def fetch(
             follow_redirects=False,
             headers=headers,
             trust_env=False,
+            proxy=policy.proxy or None,
         ) as client:
             request = client.build_request("GET", url, headers=headers,
                                           extensions=extensions or None)
@@ -198,6 +224,8 @@ def fetch(
             raw = client.send(request, stream=False)
             response.status = raw.status_code
             response.headers = {k: v for k, v in raw.headers.items()}
+            response.header_order = [str(k).lower()
+                                     for k, _ in raw.headers.multi_items()]
             response.content = raw.content[:MAX_BODY]
             response.body = raw.text[:MAX_BODY]
             response.elapsed_ms = _now_ms() - started
@@ -205,6 +233,8 @@ def fetch(
         response.error = f"{type(exc).__name__}: {exc}"
         logger.debug("fetch failed url=%s ip=%s: %s", url, connect_ip, exc)
 
+    if response.ok:
+        runtime.cache_set(cache_key, copy.deepcopy(response))
     return response
 
 
@@ -214,10 +244,12 @@ def _now_ms() -> int:
 
 
 def probe_vhost(ip: str, vhost: str, scheme: str = "http",
-                timeout: float = 8.0) -> Response:
-    """Ask ``ip`` to serve ``vhost``."""
+                timeout: float = 8.0, path: str = "/") -> Response:
+    """Ask ``ip`` to serve ``vhost``, optionally at a specific path."""
     port = 443 if scheme == "https" else 80
-    return fetch(f"{scheme}://{vhost}:{port}/", host_header=vhost,
+    if not path.startswith("/"):
+        path = "/" + path
+    return fetch(f"{scheme}://{vhost}:{port}{path}", host_header=vhost,
                  connect_ip=ip, timeout=timeout)
 
 
@@ -280,11 +312,19 @@ def certificate(ip: str, server_name: str, port: int = 443,
     the function still reported ``ok = True``.
     """
     result = Certificate()
+    policy = runtime.current()
+    if policy.passive:
+        result.error = "passive mode: raw TLS probes are disabled"
+        return result
+    if policy.proxy:
+        result.error = "proxy configured: raw TLS certificate probes are disabled"
+        return result
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
 
     der = b""
+    runtime.wait()
     try:
         with socket.create_connection((ip, port), timeout=timeout) as raw:
             with context.wrap_socket(raw, server_hostname=server_name) as tls:
@@ -405,13 +445,20 @@ def _covers(pattern: str, host: str) -> bool:
 
 def resolve(host: str, record: str = "A") -> List[str]:
     """Resolve ``host`` to a list of values, empty on any failure."""
+    key = ("dns", host.lower(), record.upper())
+    cached = runtime.cache_get(key)
+    if cached is not None:
+        return list(cached)
     try:
         import dns.resolver
     except ImportError:
         return []
     try:
+        runtime.wait()
         answers = dns.resolver.resolve(host, record, lifetime=2.5)
-        return [str(item).strip() for item in answers]
+        values = [str(item).strip() for item in answers]
+        runtime.cache_set(key, list(values))
+        return values
     except Exception:  # noqa: BLE001 - NXDOMAIN and timeouts are both "none"
         return []
 
@@ -422,6 +469,10 @@ def asn_lookup(ip: str, timeout: float = 2.5) -> Dict[str, str]:
     Returns ``{}`` on any failure. The lookup is passive and uses the resolver
     already required for discovery; it never connects to the candidate.
     """
+    key = ("asn", ip, float(timeout))
+    cached = runtime.cache_get(key)
+    if cached is not None:
+        return dict(cached)
     try:
         import ipaddress
 
@@ -437,6 +488,7 @@ def asn_lookup(ip: str, timeout: float = 2.5) -> Dict[str, str]:
         else:
             nibbles = address.exploded.replace(":", "")
             query = ".".join(reversed(nibbles)) + ".origin6.asn.cymru.com"
+        runtime.wait()
         answers = dns.resolver.resolve(query, "TXT", lifetime=timeout)
         text = str(answers[0]).strip().strip('"')
     except Exception:  # noqa: BLE001 - lookup is best-effort enrichment
@@ -446,12 +498,14 @@ def asn_lookup(ip: str, timeout: float = 2.5) -> Dict[str, str]:
     asn = fields[0].split()[0] if fields and fields[0] else ""
     if not asn.isdigit():
         return {}
-    return {
+    result = {
         "asn": f"AS{asn}",
         "prefix": fields[1] if len(fields) > 1 else "",
         "country": fields[2] if len(fields) > 2 else "",
         "registry": fields[3] if len(fields) > 3 else "",
     }
+    runtime.cache_set(key, dict(result))
+    return result
 
 
 def cname_chain(host: str, limit: int = 6) -> List[str]:

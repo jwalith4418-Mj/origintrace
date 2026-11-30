@@ -16,6 +16,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
@@ -32,6 +33,33 @@ WAF_SIG_FILE = DATA_DIR / "waf_signatures.json"
 WAF_EXTRA_FILE = DATA_DIR / "waf_signatures_extra.json"
 HOSTING_FILE = DATA_DIR / "hosting_asns.json"
 
+#: Optional ranges downloaded by ``origintrace --update-datasets``. Kept outside
+#: the package so a pip install stays read-only and an update survives upgrades.
+SUPPLEMENT_FILE = Path(os.environ.get("ORIGINTRACE_CDN_DATASET")
+                       or Path.home() / ".origintrace" / "cdn_ip_ranges.json")
+
+#: Provider CNAME suffixes. A CDN can answer from a range missing from the static
+#: file; the hostname chain usually names the provider even then. Values use the
+#: same names as the range dataset.
+CDN_CNAME_SUFFIXES: Dict[str, Tuple[str, ...]] = {
+    "Cloudflare": ("cloudflare.net", "cloudflare.com"),
+    "CloudFront": ("cloudfront.net",),
+    "Akamai": ("akamai.net", "akamaiedge.net", "akamaitechnologies.com",
+               "edgekey.net", "edgesuite.net"),
+    "Fastly": ("fastly.net", "fastlylb.net"),
+    "Azure Front Door": ("azurefd.net", "azureedge.net", "trafficmanager.net"),
+    "Imperva": ("incapdns.net", "impervadns.net"),
+    "Sucuri": ("sucuri.net",),
+    "Gcore": ("gcdn.co", "gcorelabs.net"),
+    "CacheFly": ("cachefly.net",),
+    "CDN77": ("cdn77.org", "cdn77.net"),
+    "Bunny": ("b-cdn.net",),
+    "KeyCDN": ("kxcdn.com",),
+    "StackPath": ("stackpathdns.com",),
+    "Medianova": ("mncdn.com", "medianova.com"),
+    "Vercel": ("vercel-dns.com",),
+}
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  CDN ranges
@@ -40,32 +68,68 @@ HOSTING_FILE = DATA_DIR / "hosting_asns.json"
 
 @lru_cache(maxsize=1)
 def _cdn_networks() -> Tuple[Tuple[str, object], ...]:
-    """Load the CDN ranges once as ``(name, network)`` pairs.
+    """Load the bundled and supplemental CDN ranges once.
 
-    Malformed entries are skipped rather than fatal: a stale dataset must not
-    take the whole scan down, but it is logged so the operator can refresh it.
+    The supplemental file is written by ``--update-datasets`` and merged over the
+    bundled data. Malformed entries are skipped rather than fatal: a stale
+    dataset must not take the whole scan down, but it is logged so the operator
+    can refresh it.
     """
     pairs: List[Tuple[str, object]] = []
-    if not CDN_RANGES_FILE.is_file():
-        logger.warning("CDN dataset missing: %s", CDN_RANGES_FILE)
-        return tuple()
-
-    try:
-        raw = json.loads(CDN_RANGES_FILE.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        logger.error("CDN dataset unreadable: %s", exc)
-        return tuple()
-
-    for name, ranges in raw.items():
-        if not isinstance(ranges, list):
+    seen = set()
+    for path in (CDN_RANGES_FILE, SUPPLEMENT_FILE):
+        if not path.is_file():
+            if path == CDN_RANGES_FILE:
+                logger.warning("CDN dataset missing: %s", path)
             continue
-        for entry in ranges:
-            try:
-                pairs.append((name, ipaddress.ip_network(str(entry), strict=False)))
-            except ValueError:
-                # Country names sometimes appear in these files; ignore quietly.
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            logger.error("CDN dataset unreadable (%s): %s", path.name, exc)
+            continue
+        if not isinstance(raw, dict):
+            continue
+        for name, ranges in raw.items():
+            if not isinstance(ranges, list):
                 continue
+            for entry in ranges:
+                try:
+                    network = ipaddress.ip_network(str(entry), strict=False)
+                except ValueError:
+                    # Country names sometimes appear in these files; ignore.
+                    logger.debug("invalid CDN range in %s: %r", path.name, entry)
+                    continue
+                key = (name, str(network))
+                if key not in seen:
+                    seen.add(key)
+                    pairs.append((name, network))
     return tuple(pairs)
+
+
+def refresh_cdn_cache() -> None:
+    """Clear the cached ranges after a dataset update."""
+    _cdn_networks.cache_clear()
+
+
+def cdn_from_hostname(hostname: str) -> Optional[str]:
+    """Name the CDN behind a CNAME target, if it is known."""
+    value = str(hostname or "").strip().lower().rstrip(".")
+    if not value:
+        return None
+    for provider, suffixes in CDN_CNAME_SUFFIXES.items():
+        for suffix in suffixes:
+            if value == suffix or value.endswith("." + suffix):
+                return provider
+    return None
+
+
+def cdn_from_chain(chain: Iterable[str]) -> Optional[str]:
+    """Inspect a CNAME chain and return the first provider found."""
+    for host in chain:
+        provider = cdn_from_hostname(host)
+        if provider:
+            return provider
+    return None
 
 
 def cdn_owner(ip: str) -> Optional[str]:

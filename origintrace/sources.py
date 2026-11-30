@@ -24,13 +24,14 @@ naturally has.
 from __future__ import annotations
 
 import ipaddress
+import json
 import logging
 import re
 from dataclasses import dataclass
 from typing import Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 from urllib.parse import quote, urlparse
 
-from origintrace import __version__
+from origintrace import __version__, runtime
 
 logger = logging.getLogger("origintrace.sources")
 
@@ -53,6 +54,7 @@ class PassiveSource:
     purpose: str
     collect: Callable[..., Iterable[Hit]]
     requires: str = ""
+    target_facing: bool = False
 
 #: Hostnames that are never an origin even if they appear in a leak.
 NOISE = re.compile(
@@ -73,21 +75,33 @@ def _http(url: str, timeout: float = 10.0, as_json: bool = False,
     to interpret a non-200 response; the helper keeps the failure quiet because
     one dead source must never stop a scan.
     """
+    policy = runtime.current()
+    timeout = policy.source_timeout or timeout
+    header_key = tuple(sorted((str(k).lower(), str(v))
+                              for k, v in (headers or {}).items()))
+    cache_key = ("source", url, bool(as_json), header_key)
+    cached = runtime.cache_get(cache_key)
+    if cached is not None:
+        return cached
     try:
         import httpx
         request_headers = {
-            "User-Agent": f"origintrace/{__version__}",
+            "User-Agent": policy.user_agent or f"origintrace/{__version__}",
             "Accept": "application/json, text/plain, */*",
         }
         request_headers.update(headers or {})
+        runtime.wait()
         with httpx.Client(timeout=timeout, trust_env=False, follow_redirects=True,
-                          headers=request_headers) as client:
+                          headers=request_headers,
+                          proxy=policy.proxy or None) as client:
             response = client.get(url)
             if response.status_code != 200:
                 logger.debug("source %s returned HTTP %s", _safe_url(url),
                              response.status_code)
                 return None
-            return response.json() if as_json else response.text
+            value = response.json() if as_json else response.text
+            runtime.cache_set(cache_key, value)
+            return value
     except Exception as exc:  # noqa: BLE001
         logger.debug("source %s failed: %s", _safe_url(url), exc)
         return None
@@ -345,6 +359,8 @@ def from_ip_literals(body: str, domain: str) -> Iterator[Hit]:
 
 def from_robots(domain: str) -> Iterator[Hit]:
     """``robots.txt`` frequently lists admin and staging hosts by name."""
+    if runtime.current().passive:
+        return
     body = _http(f"https://{domain}/robots.txt")
     if not body:
         return
@@ -361,6 +377,8 @@ def from_robots(domain: str) -> Iterator[Hit]:
 
 def from_sitemap(domain: str) -> Iterator[Hit]:
     """``sitemap.xml`` can reference hosts the marketing site never links."""
+    if runtime.current().passive:
+        return
     body = _http(f"https://{domain}/sitemap.xml")
     if not body:
         return
@@ -465,6 +483,8 @@ def from_cert_san_expansion(domain: str) -> Iterator[Hit]:
     """
     from origintrace import probe
 
+    if runtime.current().passive:
+        return
     for ip in probe.resolve(domain, "A")[:1]:
         cert = probe.certificate(ip, domain)
         if not cert.ok:
@@ -651,6 +671,85 @@ def from_otx(domain: str, api_key: str = "") -> Iterator[Hit]:
             yield cleaned, "otx: passive DNS host"
 
 
+def from_anubis(domain: str) -> Iterator[Hit]:
+    """AnubisDB's free subdomain index (no key, no target traffic)."""
+    data = _http_json(f"https://jldc.me/anubis/subdomains/{quote(domain)}")
+    if not isinstance(data, list):
+        return
+    for name in data[:MAX_NAMES_PER_SOURCE]:
+        cleaned = _clean(str(name), domain)
+        if cleaned:
+            yield cleaned, "anubis: indexed subdomain"
+
+
+def from_commoncrawl(domain: str) -> Iterator[Hit]:
+    """Common Crawl's URL index: historical hostnames that rarely stay secret."""
+    collections = _http_json("https://index.commoncrawl.org/collinfo.json")
+    if not isinstance(collections, list):
+        return
+    api = ""
+    for collection in collections[:3]:
+        if isinstance(collection, dict) and collection.get("cdx-api"):
+            api = str(collection["cdx-api"])
+            break
+    if not api:
+        return
+    url = (f"{api}?url=*.{quote(domain)}&output=json&fl=url"
+           f"&collapse=urlkey&limit={MAX_NAMES_PER_SOURCE}")
+    body = _http(url)
+    if not body:
+        return
+    for line in body.splitlines()[:MAX_NAMES_PER_SOURCE]:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        value = str(row.get("url") or "")
+        parsed = urlparse(value if "://" in value else f"http://{value}")
+        cleaned = _clean(parsed.hostname or "", domain)
+        if cleaned:
+            yield cleaned, "commoncrawl: archived URL"
+
+
+def from_mnemonic(domain: str) -> Iterator[Hit]:
+    """Mnemonic's free passive-DNS API, including historical A/AAAA/CNAME."""
+    data = _http_json(
+        f"https://api.mnemonic.no/pdns/v3/{quote(domain)}?limit=200")
+    if not isinstance(data, dict):
+        return
+    for row in (data.get("data") or [])[:MAX_NAMES_PER_SOURCE * 2]:
+        if not isinstance(row, dict):
+            continue
+        value = str(row.get("value") or "").strip().rstrip(".")
+        record = str(row.get("rrtype") or "").upper()
+        if not value or record not in ("A", "AAAA", "CNAME"):
+            continue
+        if _is_ip(value):
+            yield value, f"mnemonic: {record} history"
+            continue
+        cleaned = _clean(value, domain)
+        if cleaned:
+            yield cleaned, f"mnemonic: {record} history"
+
+
+def from_netlas(domain: str, api_key: str = "") -> Iterator[Hit]:
+    """Netlas domain search; keyed, but returns historical hostnames."""
+    if not api_key:
+        return
+    url = ("https://app.netlas.io/api/domains/?q="
+           f"{quote('domain:' + domain)}&fields=domain&start=0&rows=200")
+    data = _http_json(url, headers={"X-API-Key": api_key})
+    if not isinstance(data, dict):
+        return
+    for item in (data.get("items") or [])[:MAX_NAMES_PER_SOURCE]:
+        if not isinstance(item, dict):
+            continue
+        value = item.get("domain") or item.get("name") or ""
+        cleaned = _clean(str(value), domain)
+        if cleaned:
+            yield cleaned, "netlas: indexed domain"
+
+
 def from_securitytrails(domain: str, api_key: str = "") -> Iterator[Hit]:
     """SecurityTrails historical A/AAAA records and known subdomains.
 
@@ -773,14 +872,14 @@ PASSIVE_SOURCES: List[PassiveSource] = [
     PassiveSource("soa", "self-hosted primary nameserver", from_soa),
     PassiveSource("cname", "target-owned CNAME hops", from_cname_chain),
     PassiveSource("srv", "common SRV service hosts", from_srv),
-    PassiveSource("robots", "robots.txt hostnames", from_robots),
-    PassiveSource("sitemap", "sitemap.xml hostnames", from_sitemap),
+    PassiveSource("robots", "robots.txt hostnames", from_robots, target_facing=True),
+    PassiveSource("sitemap", "sitemap.xml hostnames", from_sitemap, target_facing=True),
     PassiveSource("csp", "CSP trusted origins", None),  # needs headers
     PassiveSource("headers", "hostnames and IPs in response headers", None),
     PassiveSource("html-ips", "IP literals in the baseline HTML", None),
     PassiveSource("certspotter", "Cert Spotter issued names", from_certspotter),
     PassiveSource("cert-san", "sibling names on the site certificate",
-                 from_cert_san_expansion),
+                 from_cert_san_expansion, target_facing=True),
     PassiveSource("urlscan", "urlscan.io observations", from_urlscan),
     PassiveSource("hackertarget", "HackerTarget host search", from_hackertarget),
     PassiveSource("rapiddns", "RapidDNS A/AAAA/CNAME index", from_rapiddns),
@@ -789,6 +888,10 @@ PASSIVE_SOURCES: List[PassiveSource] = [
     PassiveSource("threatminer", "ThreatMiner passive DNS", from_threatminer),
     PassiveSource("reverse-ip", "reverse-IP siblings", from_reverse_ip),
     PassiveSource("wayback", "archived hostnames", from_wayback),
+    PassiveSource("anubis", "AnubisDB indexed subdomains", from_anubis),
+    PassiveSource("commoncrawl", "Common Crawl archived URLs", from_commoncrawl),
+    PassiveSource("mnemonic", "Mnemonic passive-DNS history", from_mnemonic),
+    PassiveSource("netlas", "Netlas indexed domains", from_netlas, "netlas"),
     PassiveSource("securitytrails", "historical DNS and subdomains",
                  from_securitytrails, "securitytrails"),
     PassiveSource("virustotal", "resolution history", from_virustotal,

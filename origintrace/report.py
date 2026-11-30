@@ -1,4 +1,4 @@
-"""Report rendering: console, JSON and Markdown.
+"""Report rendering: console, JSON, Markdown, CSV, HTML and tool lists.
 
 The console view is the product. A hunter should be able to read the verdict and
 the reason for it without scrolling, so the layout puts the decision on the left
@@ -8,6 +8,9 @@ rows — the rest are reachable with ``--verbose``.
 
 from __future__ import annotations
 
+import csv
+import html
+import io
 import json
 import re
 from pathlib import Path
@@ -21,7 +24,6 @@ _HEADLINE_ORDER = [
     OriginType.PROTECTED_ORIGIN,
     OriginType.SHADOW_ORIGIN,
     OriginType.HOSTING_ORIGIN,
-    OriginType.UNCERTAIN,
 ]
 
 
@@ -156,6 +158,182 @@ def as_json(context: ScanContext) -> str:
     return json.dumps(context.to_dict(), indent=2, ensure_ascii=False)
 
 
+def _row(verdict: Verdict, target: str = "") -> dict:
+    candidate = verdict.candidate
+    return {
+        "target": target,
+        "ip": candidate.ip,
+        "type": verdict.origin_type.value,
+        "score": round(verdict.score, 4),
+        "confidence": round(verdict.confidence, 1),
+        "asn": candidate.asn,
+        "as_org": candidate.as_org,
+        "hosting_type": candidate.hosting_type,
+        "cdn": candidate.cdn_name,
+        "waf": candidate.waf_name,
+        "scheme": candidate.scheme,
+        "title": candidate.title,
+        "cert_sans": list(candidate.cert_sans),
+        "favicon_mmh3": candidate.favicon_mmh3,
+        "header_order": candidate.header_order,
+        "path_matches": list(candidate.path_matches),
+        "evidence": [item.kind.value for item in candidate.evidence],
+        "reasons": list(verdict.reasons),
+    }
+
+
+def as_jsonl(context: ScanContext, include_empty: bool = False) -> str:
+    """One JSON object per verdict, suitable for streaming into other tools."""
+    rows = [v for v in context.verdicts
+            if include_empty or v.origin_type is not OriginType.REJECTED]
+    return "\n".join(json.dumps(_row(verdict, context.target),
+                                 ensure_ascii=False)
+                     for verdict in rows)
+
+
+def as_csv(context: ScanContext) -> str:
+    """Spreadsheet-friendly summary, one row per non-rejected candidate."""
+    output = io.StringIO()
+    writer = csv.writer(output, lineterminator="\n")
+    writer.writerow([
+        "target", "ip", "type", "confidence", "score", "asn", "as_org",
+        "hosting_type", "cdn", "waf", "scheme", "favicon_mmh3", "evidence",
+    ])
+    for verdict in context.verdicts:
+        if verdict.origin_type is OriginType.REJECTED:
+            continue
+        candidate = verdict.candidate
+        writer.writerow([
+            context.target, candidate.ip, verdict.origin_type.value,
+            f"{verdict.confidence:.1f}", f"{verdict.score:.4f}",
+            candidate.asn, candidate.as_org, candidate.hosting_type,
+            candidate.cdn_name, candidate.waf_name, candidate.scheme,
+            candidate.favicon_mmh3,
+            " ".join(item.kind.value for item in candidate.evidence),
+        ])
+    return output.getvalue()
+
+
+def as_html(context: ScanContext) -> str:
+    """A self-contained HTML report with no external assets."""
+    best = context.best
+    rows = []
+    for verdict in context.verdicts:
+        if verdict.origin_type is OriginType.REJECTED:
+            continue
+        candidate = verdict.candidate
+        rows.append(
+            "<tr>"
+            f"<td><code>{html.escape(candidate.ip)}</code></td>"
+            f"<td>{html.escape(_badge(verdict))}</td>"
+            f"<td>{verdict.confidence:.0f}</td>"
+            f"<td>{html.escape(candidate.as_org or candidate.asn or '')}</td>"
+            f"<td>{html.escape(candidate.cdn_name or '')}</td>"
+            f"<td>{html.escape(candidate.favicon_mmh3 or '')}</td>"
+            "</tr>"
+        )
+    findings = "".join(
+        f"<li><strong>{html.escape(item.risk)}</strong> "
+        f"<code>{html.escape(item.path)}</code> "
+        f"({html.escape(item.rule)}, {item.status_code})</li>"
+        for item in context.findings
+    )
+    warnings = "".join(
+        f"<li>{html.escape(note)}</li>" for note in context.warnings
+    )
+    verdict_line = "No origin identified."
+    if best is not None and best.origin_type in _HEADLINE_ORDER:
+        verdict_line = (
+            f"{html.escape(best.origin_type.value)} at "
+            f"<code>{html.escape(best.candidate.ip)}</code> "
+            f"({best.confidence:.0f}/100)"
+        )
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>origintrace - {html.escape(context.target)}</title>
+<style>
+body{{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;max-width:960px;margin:2rem auto;padding:0 1rem;color:#1b1f24}}
+h1{{font-size:1.35rem}} h2{{font-size:1rem;margin-top:2rem;border-bottom:1px solid #d0d7de}}
+table{{border-collapse:collapse;width:100%}} th,td{{text-align:left;padding:.35rem .5rem;border-bottom:1px solid #eaeef2}}
+th{{background:#f6f8fa}} code{{background:#f6f8fa;padding:.1rem .25rem;border-radius:3px}}
+.note{{color:#57606a}} ul{{padding-left:1.2rem}}
+</style></head><body>
+<h1>Origin report - {html.escape(context.target)}</h1>
+<p class="note">Started {html.escape(context.started)} · {context.stats.get('discovered', 0)} address(es) · {context.stats.get('edge_nodes', 0)} CDN edge(s)</p>
+<h2>Verdict</h2><p>{verdict_line}</p>
+<h2>Candidates</h2>
+<table><thead><tr><th>IP</th><th>Type</th><th>Confidence</th><th>ASN / org</th><th>CDN</th><th>Favicon mmh3</th></tr></thead>
+<tbody>{''.join(rows) or '<tr><td colspan="6">No candidates</td></tr>'}</tbody></table>
+<h2>Findings</h2><ul>{findings or '<li>None</li>'}</ul>
+<h2>Notes</h2><ul>{warnings or '<li>None</li>'}</ul>
+</body></html>"""
+
+
+def why_not(context: ScanContext, limit: int = 8) -> str:
+    """Explain the gaps for the strongest candidates when no origin was found."""
+    best = context.best
+    if best is not None and best.origin_type in (
+            OriginType.EXPOSED_ORIGIN, OriginType.PROTECTED_ORIGIN,
+            OriginType.SHADOW_ORIGIN, OriginType.HOSTING_ORIGIN):
+        return (f"origin identified: {best.candidate.ip} "
+                f"[{best.origin_type.value}] {best.confidence:.0f}/100")
+    rows = [verdict for verdict in context.verdicts
+            if verdict.origin_type is not OriginType.REJECTED]
+    if not rows:
+        return "no candidate verdicts to explain"
+    lines = [f"no origin identified; {len(rows)} candidate(s) explained"]
+    for verdict in rows[:limit]:
+        candidate = verdict.candidate
+        kinds = {item.kind.value for item in candidate.evidence}
+        content = {
+            "vhost_identical", "content_similar", "title_match", "etag_match",
+            "header_fingerprint_match", "header_order_match",
+            "redirect_chain_match", "path_corroboration",
+        }
+        missing = []
+        if not kinds & content:
+            missing.append("no matching vhost content")
+        if not any(kind.startswith("tls_") for kind in kinds):
+            missing.append("no matching certificate")
+        if not any(kind.startswith("favicon") for kind in kinds):
+            missing.append("no favicon match")
+        if candidate.cdn_name:
+            missing.append(f"classified as CDN ({candidate.cdn_name})")
+        if candidate.status_code == 0:
+            missing.append("vhost unreachable")
+        detail = "; ".join(missing) or "signals present but below threshold"
+        lines.append(
+            f"  {candidate.ip:<16} {verdict.confidence:5.0f}/100 "
+            f"[{verdict.origin_type.value}] {detail}"
+        )
+    if len(rows) > limit:
+        lines.append(f"  ... {len(rows) - limit} more candidate(s) omitted")
+    return "\n".join(lines)
+
+
+def as_httpx(context: ScanContext) -> str:
+    """Newline-separated URLs for httpx, restricted to useful verdicts."""
+    return "\n".join(_tool_urls(context))
+
+
+def as_nuclei(context: ScanContext) -> str:
+    """Newline-separated URLs accepted by nuclei's ``-l`` input."""
+    return "\n".join(_tool_urls(context))
+
+
+def _tool_urls(context: ScanContext) -> List[str]:
+    urls = []
+    for verdict in context.verdicts:
+        if verdict.origin_type in (OriginType.REJECTED, OriginType.EDGE_NODE):
+            continue
+        candidate = verdict.candidate
+        scheme = candidate.scheme or "https"
+        host = f"[{candidate.ip}]" if ":" in candidate.ip else candidate.ip
+        urls.append(f"{scheme}://{host}")
+    return urls
+
+
 def as_markdown(context: ScanContext) -> str:
     """A report suitable for pasting into a ticket or a write-up."""
     best = context.best
@@ -242,6 +420,6 @@ def save(context: ScanContext, directory: Path, stem: Optional[str] = None) -> d
     stem = _safe_filename(stem or f"origintrace_{context.target}")
     json_path = directory / f"{stem}.json"
     md_path = directory / f"{stem}.md"
-    json_path.write_text(as_json(context), encoding="utf-8")
-    md_path.write_text(as_markdown(context), encoding="utf-8")
+    json_path.write_bytes(as_json(context).encode("utf-8"))
+    md_path.write_bytes(as_markdown(context).encode("utf-8"))
     return {"json": str(json_path), "markdown": str(md_path)}

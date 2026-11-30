@@ -16,6 +16,7 @@ VirusTotal              ``ORIGINTRACE_VIRUSTOTAL_API_KEY``         ``VIRUSTOTAL_
 Shodan                  ``ORIGINTRACE_SHODAN_API_KEY``             ``SHODAN_API_KEY``
 AlienVault OTX          ``ORIGINTRACE_OTX_API_KEY``                ``OTX_API_KEY``
 urlscan.io              ``ORIGINTRACE_URLSCAN_API_KEY``            ``URLSCAN_API_KEY``
+Netlas                  ``ORIGINTRACE_NETLAS_API_KEY``             ``NETLAS_API_KEY``
 ======================  =========================================  =============================
 """
 
@@ -46,6 +47,10 @@ _ENV_NAMES: Mapping[str, Tuple[str, ...]] = {
         "ORIGINTRACE_URLSCAN_API_KEY",
         "URLSCAN_API_KEY",
     ),
+    "netlas": (
+        "ORIGINTRACE_NETLAS_API_KEY",
+        "NETLAS_API_KEY",
+    ),
 }
 
 
@@ -58,6 +63,7 @@ class Credentials:
     shodan: str = field(default="", repr=False)
     otx: str = field(default="", repr=False)
     urlscan: str = field(default="", repr=False)
+    netlas: str = field(default="", repr=False)
 
     @classmethod
     def from_env(
@@ -79,6 +85,7 @@ class Credentials:
             shodan=first("shodan"),
             otx=first("otx"),
             urlscan=first("urlscan"),
+            netlas=first("netlas"),
         )
 
     def get(self, provider: str) -> str:
