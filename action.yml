@@ -1,0 +1,49 @@
+name: origintrace
+description: Evidence-first origin IP discovery for authorised testing
+author: vulnquest58
+branding:
+  icon: search
+  color: purple
+
+inputs:
+  target:
+    description: Domain to investigate
+    required: true
+  args:
+    description: Additional CLI arguments (for example "--extended --deep")
+    required: false
+    default: "--extended"
+  output-dir:
+    description: Directory for the JSON and Markdown reports
+    required: false
+    default: origintrace-report
+  fail-on:
+    description: Exit condition (auto, never, origin, candidate)
+    required: false
+    default: never
+
+outputs:
+  report-dir:
+    description: Directory containing the JSON and Markdown reports
+    value: ${{ steps.scan.outputs.report-dir }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install origintrace
+      shell: bash
+      run: python -m pip install --disable-pip-version-check "$GITHUB_ACTION_PATH"
+
+    - name: Scan
+      id: scan
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        EXTRA_ARGS: ${{ inputs.args }}
+        REPORT_DIR: ${{ inputs.output-dir }}
+        FAIL_ON: ${{ inputs.fail-on }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$REPORT_DIR"
+        origintrace "$TARGET" $EXTRA_ARGS --fail-on "$FAIL_ON" --save "$REPORT_DIR"
+        echo "report-dir=$REPORT_DIR" >> "$GITHUB_OUTPUT"
