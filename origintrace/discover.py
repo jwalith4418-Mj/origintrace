@@ -299,7 +299,8 @@ def _unique(pairs: Iterable[Tuple[str, str]]) -> List[Tuple[str, str]]:
     return result
 
 
-def extended_sources(headers: dict, credentials=None, body: str = "") -> List[Source]:
+def extended_sources(headers: dict, credentials=None, body: str = "",
+                     port: int = 443) -> List[Source]:
     """The advanced passive sources, wired to the baseline response.
 
     They live here rather than in :data:`DEFAULT_SOURCES` because most of them
@@ -342,6 +343,14 @@ def extended_sources(headers: dict, credentials=None, body: str = "") -> List[So
                     lambda domain: advanced.from_ip_literals(body, domain),
                     purpose=spec.purpose,
                 ))
+            continue
+
+        if spec.name == "cert-san":
+            wired.append(Source(
+                "cert-san",
+                lambda domain: advanced.from_cert_san_expansion(domain, port),
+                purpose=spec.purpose,
+            ))
             continue
 
         if spec.name == "urlscan":

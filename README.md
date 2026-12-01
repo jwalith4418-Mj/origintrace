@@ -8,7 +8,7 @@
 
 [![CI](https://github.com/vulnquest58/origintrace/actions/workflows/ci.yml/badge.svg)](https://github.com/vulnquest58/origintrace/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/vulnquest58/origintrace?style=flat-square)](https://github.com/vulnquest58/origintrace/releases/latest)
-[![Tests](https://img.shields.io/badge/tests-210%20passing-4de4a4?style=flat-square)](tests)
+[![Tests](https://img.shields.io/badge/tests-229%20passing-4de4a4?style=flat-square)](tests)
 [![Python](https://img.shields.io/badge/python-3.9%2B-45e3ff?style=flat-square)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-MIT-8d6bff?style=flat-square)](LICENSE)
 [![Dependencies](https://img.shields.io/badge/runtime%20deps-3-ffc557?style=flat-square)](pyproject.toml)
@@ -104,6 +104,9 @@ claimed**. This is the behaviour that matters — the tool refuses to guess.
 
 ```bash
 origintrace example.com                 # the basics
+origintrace https://example.com:8443    # custom URL and port
+origintrace example.com:8443            # bare host:port (HTTPS assumed)
+origintrace http://example.com          # explicit HTTP
 origintrace example.com --all           # extended sources + hints
 origintrace example.com --extended      # advanced passive sources
 origintrace example.com --jarm          # active JARM-style TLS fingerprint
@@ -117,7 +120,8 @@ origintrace --explain 203.0.113.9 -d example.com
 
 | Flag | Meaning |
 | :--- | :--- |
-| `-d, --domain NAME` | target domain when the positional argument is an IP |
+| `TARGET` | hostname, `host:port`, or `http(s)://host:port` |
+| `-d, --domain NAME` | target domain or URL when the positional argument is an IP |
 | `--all` | enable `--extended` and `--hints` (JARM remains opt-in) |
 | `--extended` | advanced passive sources |
 | `--jarm` | active JARM-style TLS fingerprint (ten `ClientHello`s per host) |
@@ -253,7 +257,7 @@ docker run --rm ghcr.io/vulnquest58/origintrace:latest example.com --extended
 ```
 
 ```yaml
-- uses: vulnquest58/origintrace@v1.2.0
+- uses: vulnquest58/origintrace@v1.3.0
   with:
     target: example.com
     args: "--extended --deep"
@@ -496,7 +500,7 @@ logged rather than taking the scan down.
 pytest
 ```
 
-**210 tests, all offline.** The network is faked at the module boundary, so the
+**229 tests, all offline.** The network is faked at the module boundary, so the
 suite proves *decision logic* rather than your internet connection — and the
 weights are pinned, so an accidental change to the scoring model fails the build.
 
@@ -524,6 +528,7 @@ origintrace/
 ├── discover.py    passive source driver + non-routable guard
 ├── sources.py     passive sources (SPF, CSP, robots, Anubis, Common Crawl, …)
 ├── probe.py       HTTP, TLS, DNS primitives
+├── target.py      host/scheme/port parser and URL builders
 ├── tlsfp.py       TLS stack fingerprinting (negotiated parameters)
 ├── jarm.py        JARM-style active fingerprint (ten crafted ClientHellos)
 ├── validate.py    certificate identity, vhost behaviour, path corroboration
@@ -536,7 +541,7 @@ origintrace/
 ├── cli.py         argument parsing and batch orchestration
 ├── data/          shipped datasets
 └── rules/         25 YAML rules
-tests/             210 offline tests
+tests/             229 offline tests
 docs/              architecture, evidence model, plugins, troubleshooting, launch kit
 ```
 
@@ -549,7 +554,7 @@ docs/              architecture, evidence model, plugins, troubleshooting, launc
   of inventing one.
 - **JARM is not byte-compatible** with the reference implementation — see above.
 - **No live test against a target with a genuinely leaked origin.** Those require
-  a target you are authorised on; the logic is pinned by 210 offline tests and
+  a target you are authorised on; the logic is pinned by 229 offline tests and
   validated against hosts that *do* and *do not* leak.
 - **Wildcard DNS** targets resolve everything to one address, and `--max` caps
   the work but cannot tell which candidate is real.

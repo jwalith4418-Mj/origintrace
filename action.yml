@@ -7,7 +7,7 @@ branding:
 
 inputs:
   target:
-    description: Domain to investigate
+    description: Domain or URL to investigate (for example https://example.com:8443)
     required: true
   args:
     description: Additional CLI arguments (for example "--extended --deep")

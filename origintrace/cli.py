@@ -22,6 +22,7 @@ from pathlib import Path
 from origintrace import (__version__, automation, datasets, discover, intel,
                        pipeline, report, rules, runtime)
 from origintrace.models import ScanContext
+from origintrace.target import Target
 
 BANNER = f"origintrace {__version__} - evidence-first origin intelligence"
 
@@ -38,9 +39,10 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=SCOPE_NOTICE,
     )
     parser.add_argument("target", nargs="?",
-                        help="domain to investigate (e.g. example.com)")
+                        help="domain or URL to investigate (e.g. example.com, "
+                             "https://example.com:8443)")
     parser.add_argument("-d", "--domain", default="",
-                        help="target domain when the positional is an IP")
+                        help="target domain or URL when the positional is an IP")
 
     mode = parser.add_argument_group("output")
     mode.add_argument("--json", action="store_true",
@@ -376,13 +378,10 @@ def main(argv: list[str] | None = None) -> int:
                       any_candidate)
 
 def _normalise_target(value: str) -> str:
-    target = str(value or "").strip()
-    if "://" in target:
-        target = target.split("://", 1)[1]
-    target = target.split("/", 1)[0].strip().rstrip(".").lower()
-    if not target or any(char.isspace() for char in target):
+    try:
+        return Target.parse(value).display
+    except ValueError:
         return ""
-    return target
 
 
 def _configure_runtime(args) -> None:
@@ -516,7 +515,7 @@ def _apply_rules(context: ScanContext, allow_probes: bool,
         context.warn("no rules loaded")
         return
 
-    base = context.target if "://" in context.target else f"https://{context.target}"
+    base = context.base_url
     from origintrace import probe
 
     response = probe.baseline(base, timeout=timeout)

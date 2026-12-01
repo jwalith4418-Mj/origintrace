@@ -26,6 +26,7 @@ from typing import Dict, List, Optional, Tuple
 from origintrace import intel, probe, runtime
 from origintrace.hashes import favicon_hash
 from origintrace.models import Candidate, Evidence, EvidenceKind, ScanContext
+from origintrace.target import default_port
 
 logger = logging.getLogger("origintrace.validate")
 
@@ -64,9 +65,14 @@ def _domain_matches(pattern: str, domain: str) -> Tuple[bool, str]:
 
 def tls_identity(candidate: Candidate, domain: str,
                  timeout: float = 8.0,
-                 baseline_cert_sha256: str = "") -> List[Evidence]:
+                 baseline_cert_sha256: str = "",
+                 port: int = 443) -> List[Evidence]:
     """Collect certificate-based evidence for one candidate."""
-    cert = probe.certificate(candidate.ip, domain, timeout=timeout)
+    if port == 443:
+        cert = probe.certificate(candidate.ip, domain, timeout=timeout)
+    else:
+        cert = probe.certificate(candidate.ip, domain, port=port,
+                                 timeout=timeout)
     if not cert.ok:
         logger.debug("no certificate from %s: %s", candidate.ip, cert.error)
         return []
@@ -142,16 +148,29 @@ def vhost_behaviour(candidate: Candidate, context: ScanContext,
     """Ask the candidate to serve the target's hostname, then judge the answer."""
     found: List[Evidence] = []
 
-    response = probe.probe_vhost(candidate.ip, context.vhost, scheme="https",
-                                 timeout=timeout)
-    scheme = "https"
+    primary_scheme = context.scheme or "https"
+    primary_port = context.port or default_port(primary_scheme)
+    primary_kwargs = {"scheme": primary_scheme, "timeout": timeout}
+    if primary_port != default_port(primary_scheme):
+        primary_kwargs["port"] = primary_port
+    response = probe.probe_vhost(candidate.ip, context.vhost,
+                                 **primary_kwargs)
+    scheme, port = primary_scheme, primary_port
     if not response.ok:
+        fallback_scheme = "http" if primary_scheme == "https" else "https"
+        fallback_port = (primary_port
+                         if primary_port != default_port(primary_scheme)
+                         else default_port(fallback_scheme))
+        fallback_kwargs = {"scheme": fallback_scheme, "timeout": timeout}
+        if fallback_port != default_port(fallback_scheme):
+            fallback_kwargs["port"] = fallback_port
         fallback = probe.probe_vhost(candidate.ip, context.vhost,
-                                     scheme="http", timeout=timeout)
+                                     **fallback_kwargs)
         if fallback.ok:
             response = fallback
-            scheme = "http"
+            scheme, port = fallback_scheme, fallback_port
     candidate.scheme = scheme
+    candidate.port = port
     candidate.status_code = response.status
     candidate.title = response.title
 
@@ -188,7 +207,7 @@ def vhost_behaviour(candidate: Candidate, context: ScanContext,
         return found
 
     if _is_catch_all(candidate.ip, context.vhost, response, scheme=scheme,
-                     timeout=timeout):
+                     port=port, timeout=timeout):
         found.append(Evidence(
             kind=EvidenceKind.CATCH_ALL_VHOST,
             source="vhost",
@@ -311,14 +330,17 @@ def _is_parking_page(response: probe.Response) -> bool:
 
 
 def _is_catch_all(ip: str, vhost: str, real: probe.Response,
-                  scheme: str = "https", timeout: float = 8.0) -> bool:
+                  scheme: str = "https", timeout: float = 8.0,
+                  port: int = 0) -> bool:
     """Return True when the server serves the same page for an unknown host.
 
     Only a *matching* response to the canary counts: a 404 from the canary means
     the server is behaving correctly and the real response is meaningful.
     """
-    canary = probe.probe_vhost(ip, CATCHALL_HOST, scheme=scheme,
-                               timeout=timeout)
+    kwargs = {"scheme": scheme, "timeout": timeout}
+    if port and port != default_port(scheme):
+        kwargs["port"] = port
+    canary = probe.probe_vhost(ip, CATCHALL_HOST, **kwargs)
     if not canary.ok or canary.status != real.status:
         return False
     if not real.body or not canary.body:
@@ -382,9 +404,10 @@ def favicon(candidate: Candidate, context: ScanContext,
         return None
 
     scheme = candidate.scheme or "https"
+    port = candidate.port or context.port or default_port(scheme)
     response = probe.fetch(
-        f"{scheme}://{context.vhost}/favicon.ico",
-        host_header=context.vhost,
+        probe.origin_url(context.vhost, scheme, port, "/favicon.ico"),
+        host_header=probe.host_header(context.vhost, scheme, port),
         connect_ip=candidate.ip,
         timeout=timeout,
     )
@@ -430,10 +453,14 @@ def path_corroboration(candidate: Candidate, context: ScanContext,
         return None
 
     scheme = candidate.scheme or "https"
+    port = candidate.port or context.port or default_port(scheme)
+    kwargs = {"scheme": scheme, "timeout": timeout}
+    if port != default_port(scheme):
+        kwargs["port"] = port
     matched: List[str] = []
     for path, expected in context.baseline_paths.items():
-        response = probe.probe_vhost(candidate.ip, context.vhost, scheme=scheme,
-                                     timeout=timeout, path=path)
+        response = probe.probe_vhost(candidate.ip, context.vhost,
+                                     path=path, **kwargs)
         if not response.ok or response.status != 200:
             continue
         if response.body_hash != expected:
@@ -461,9 +488,13 @@ def validate(candidate: Candidate, context: ScanContext,
              timeout: float = 8.0) -> Candidate:
     """Run every validation check for one candidate and attach the evidence."""
     if with_tls:
+        tls_port = context.port
+        if context.scheme == "http" and context.port == 80:
+            tls_port = 443
         for item in tls_identity(
-                candidate, context.target, timeout=timeout,
-                baseline_cert_sha256=context.baseline_cert_sha256):
+                candidate, context.host, timeout=timeout,
+                baseline_cert_sha256=context.baseline_cert_sha256,
+                port=tls_port):
             candidate.add(item)
 
     for item in vhost_behaviour(candidate, context, timeout=timeout):

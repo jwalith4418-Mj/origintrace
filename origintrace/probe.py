@@ -28,6 +28,7 @@ from typing import Dict, List, Optional
 from urllib.parse import urlparse
 
 from origintrace import runtime
+from origintrace.target import default_port, host_header, origin_url
 
 logger = logging.getLogger("origintrace.probe")
 
@@ -200,8 +201,10 @@ def fetch(
     response = Response(url=url, ip=connect_ip or host)
     extensions = {}
     if connect_ip:
-        # Force the TCP destination while keeping SNI/Host for the vhost.
-        extensions["sni_hostname"] = host_header or host
+        # Force the TCP destination while keeping SNI/Host for the vhost. SNI
+        # carries a hostname only, so derive it from the URL rather than from a
+        # Host header that may include a non-default port.
+        extensions["sni_hostname"] = host
 
     runtime.wait()
     try:
@@ -244,12 +247,12 @@ def _now_ms() -> int:
 
 
 def probe_vhost(ip: str, vhost: str, scheme: str = "http",
-                timeout: float = 8.0, path: str = "/") -> Response:
-    """Ask ``ip`` to serve ``vhost``, optionally at a specific path."""
-    port = 443 if scheme == "https" else 80
-    if not path.startswith("/"):
-        path = "/" + path
-    return fetch(f"{scheme}://{vhost}:{port}{path}", host_header=vhost,
+                timeout: float = 8.0, path: str = "/",
+                port: int = 0) -> Response:
+    """Ask ``ip`` to serve ``vhost``, optionally at a specific scheme/port."""
+    port = port or default_port(scheme)
+    return fetch(origin_url(vhost, scheme, port, path),
+                 host_header=host_header(vhost, scheme, port),
                  connect_ip=ip, timeout=timeout)
 
 

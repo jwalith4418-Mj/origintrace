@@ -160,7 +160,7 @@ the context (visible in the report) or a named evidence kind.
 
 ## Testing strategy
 
-All 210 tests run offline. The network layer is replaced at the module boundary:
+All 229 tests run offline. The network layer is replaced at the module boundary:
 
 ```python
 monkeypatch.setattr(pipeline.probe, "baseline", lambda *a, **k: fake_response)

@@ -2,6 +2,31 @@
 
 All notable changes to origintrace are documented here.
 
+## [1.3.0] - 2026-12-01
+
+### Added
+
+- Custom target URLs and ports: `origintrace https://example.com:8443` and
+  `origintrace example.com:8443` now drive the baseline, vhost probes, canary,
+  favicon, certificate, TLS-stack, JARM, path corroboration, and tool-output
+  URLs on the selected scheme and port.
+- Explicit HTTP targets (`http://example.com`, `example.com:80`) and bracketed
+  IPv6 targets with non-default ports.
+- Candidate and report metadata now records the validated scheme and port.
+- 19 new offline tests (229 total).
+
+### Changed
+
+- HTTPS remains the default for bare hostnames; default 443/80 ports are
+  omitted from report targets while non-default ports are preserved in state
+  keys and output.
+- Certificate SAN expansion uses the target port when `--extended` is enabled.
+
+### Fixed
+
+- SNI is derived from the URL hostname instead of the Host header, so a Host
+  header carrying a non-default port cannot break the TLS handshake.
+
 ## [1.2.0] - 2026-11-30
 
 ### Added

@@ -475,7 +475,7 @@ def from_reverse_ip(domain: str) -> Iterator[Hit]:
                 yield cleaned, f"reverse-ip: {ip}"
 
 
-def from_cert_san_expansion(domain: str) -> Iterator[Hit]:
+def from_cert_san_expansion(domain: str, port: int = 443) -> Iterator[Hit]:
     """Read the *baseline's own* certificate for sibling names.
 
     Cheaper and more precise than crt.sh for the common case: the certificate the
@@ -486,7 +486,10 @@ def from_cert_san_expansion(domain: str) -> Iterator[Hit]:
     if runtime.current().passive:
         return
     for ip in probe.resolve(domain, "A")[:1]:
-        cert = probe.certificate(ip, domain)
+        if port == 443:
+            cert = probe.certificate(ip, domain)
+        else:
+            cert = probe.certificate(ip, domain, port=port)
         if not cert.ok:
             continue
         for name in cert.sans:

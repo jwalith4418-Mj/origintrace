@@ -124,7 +124,7 @@ def _baseline(context: ScanContext, options: Options) -> None:
             "favicon and path comparisons are unavailable"
         )
         return
-    response = probe.baseline(context.target, timeout=options.timeout)
+    response = probe.baseline(context.base_url, timeout=options.timeout)
     context.baseline_status = response.status
     context.baseline_title = response.title
     context.baseline_headers = dict(response.headers)
@@ -142,9 +142,14 @@ def _baseline(context: ScanContext, options: Options) -> None:
     # default page. That combination is an edge node, not an origin. Raw TLS
     # sockets bypass an HTTP proxy, so this check is skipped when one is set.
     if options.tls and not runtime.current().proxy:
-        for ip in probe.resolve(context.target, "A")[:1]:
-            certificate = probe.certificate(ip, context.target,
-                                            timeout=options.timeout)
+        for ip in probe.resolve(context.host, "A")[:1]:
+            if context.port == 443:
+                certificate = probe.certificate(ip, context.host,
+                                                timeout=options.timeout)
+            else:
+                certificate = probe.certificate(ip, context.host,
+                                                port=context.port,
+                                                timeout=options.timeout)
             if certificate.ok and certificate.sha256:
                 context.baseline_cert_sha256 = certificate.sha256
                 break
@@ -158,7 +163,7 @@ def _baseline(context: ScanContext, options: Options) -> None:
 
     # Favicon is part of the baseline because it is the strongest cheap signal.
     if options.favicon:
-        icon, pivot = _fetch_favicon(context.target, options.timeout)
+        icon, pivot = _fetch_favicon(context.base_url, options.timeout)
         if icon:
             context.baseline_favicon = icon
             context.baseline_favicon_mmh3 = pivot
@@ -199,8 +204,7 @@ def _baseline_paths(context: ScanContext, options: Options) -> None:
     for href in re.findall(r"""href=["']([^"'#]+)["']""", body, re.I):
         parsed = urlparse(href)
         if parsed.scheme or parsed.netloc:
-            if parsed.netloc and parsed.netloc.split(":")[0].lower() != \
-                    context.target.lower():
+            if parsed.hostname and parsed.hostname.lower() != context.host:
                 continue
         path = parsed.path or ""
         if not path.startswith("/") or path == "/":
@@ -215,10 +219,9 @@ def _baseline_paths(context: ScanContext, options: Options) -> None:
     if not paths:
         paths = ["/robots.txt"]
 
-    scheme = "https"
     for path in paths[:2]:
         response = probe.fetch(
-            f"{scheme}://{context.target}{path}",
+            context.url_for(path),
             timeout=min(options.timeout, 6.0),
             verify_tls=False,
         )
@@ -328,7 +331,7 @@ def run(context: ScanContext, options: Optional[Options] = None) -> ScanContext:
     options = options or Options()
     started = time.monotonic()
     context.cdn_provider = intel.cdn_from_chain(
-        probe.cname_chain(context.target)) or ""
+        probe.cname_chain(context.host)) or ""
     if context.cdn_provider:
         _emit(options, "classify",
               f"target CNAME points at {context.cdn_provider}")
@@ -337,7 +340,7 @@ def run(context: ScanContext, options: Optional[Options] = None) -> ScanContext:
     if options.passive:
         _emit(options, "baseline", "skipped (passive mode)")
     else:
-        _emit(options, "baseline", f"fetching https://{context.target}/")
+        _emit(options, "baseline", f"fetching {context.base_url}")
     _baseline(context, options)
     if not options.passive:
         _emit(options, "baseline",
@@ -369,6 +372,7 @@ def run(context: ScanContext, options: Optional[Options] = None) -> ScanContext:
             context.baseline_headers,
             credentials=options.credentials,
             body=getattr(context, "_baseline_body", ""),
+            port=context.port,
         ))
     if options.plugins or options.source_dirs:
         from origintrace import plugins
@@ -400,7 +404,7 @@ def run(context: ScanContext, options: Optional[Options] = None) -> ScanContext:
         _emit(options, f"source:{name}", note)
 
     found = _discovery.discover(
-        context.target, sources=sources, subdomains=subdomains,
+        context.host, sources=sources, subdomains=subdomains,
         progress=_on_source,
         max_hostnames=options.max_hostnames,
     )
@@ -554,8 +558,11 @@ def _baseline_fingerprint(context: ScanContext, options: Options):
     """Fingerprint the public endpoint so candidates can be compared to it."""
     from origintrace import probe, tlsfp
 
-    for ip in probe.resolve(context.target, "A")[:1]:
-        result = tlsfp.fingerprint(ip, context.target, timeout=options.timeout)
+    for ip in probe.resolve(context.host, "A")[:1]:
+        kwargs = {"timeout": options.timeout}
+        if context.port != 443:
+            kwargs["port"] = context.port
+        result = tlsfp.fingerprint(ip, context.host, **kwargs)
         if result.ok:
             context.stats["baseline_tlsfp"] = result.digest  # type: ignore[assignment]
             _emit(options, "tlsfp", f"baseline {result.version}/{result.cipher}")
@@ -571,8 +578,10 @@ def _fingerprint_candidate(candidate: Candidate, context: ScanContext,
     if baseline is None or not baseline.ok:
         return
 
-    result = tlsfp.fingerprint(candidate.ip, context.target,
-                              timeout=options.timeout)
+    kwargs = {"timeout": options.timeout}
+    if context.port != 443:
+        kwargs["port"] = context.port
+    result = tlsfp.fingerprint(candidate.ip, context.host, **kwargs)
     if not tlsfp.compare(baseline, result):
         return
 
@@ -589,7 +598,10 @@ def _jarm_baseline(context: ScanContext, options: Options):
     """Fingerprint the public endpoint with the active JARM probes."""
     from origintrace import jarm
 
-    result = jarm.fingerprint(context.target, timeout=min(options.timeout, options.jarm_timeout))
+    kwargs = {"timeout": min(options.timeout, options.jarm_timeout)}
+    if context.port != 443:
+        kwargs["port"] = context.port
+    result = jarm.fingerprint(context.host, **kwargs)
     if result.ok:
         context.stats["baseline_jarm"] = 1  # type: ignore[assignment]
         _emit(options, "jarm", f"baseline {result.fingerprint[:24]}…")
@@ -611,11 +623,13 @@ def _jarm_candidate(candidate: Candidate, context: ScanContext, baseline,
     if baseline is None or not baseline.ok:
         return
 
-    result = jarm.fingerprint(
-        candidate.ip,
-        timeout=min(options.timeout, options.jarm_timeout),
-        server_name=context.target,
-    )
+    kwargs = {
+        "timeout": min(options.timeout, options.jarm_timeout),
+        "server_name": context.host,
+    }
+    if context.port != 443:
+        kwargs["port"] = context.port
+    result = jarm.fingerprint(candidate.ip, **kwargs)
     if not jarm.compare(baseline.fingerprint, result.fingerprint):
         return
 

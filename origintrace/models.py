@@ -30,6 +30,8 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
+from origintrace.target import Target
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  Enumerations
@@ -198,6 +200,7 @@ class Candidate:
     as_org: str = ""
     hosting_type: str = ""
     scheme: str = ""
+    port: int = 0
 
     #: Human-readable trail of how this IP was found (source: detail).
     discovered_by: List[str] = field(default_factory=list)
@@ -240,6 +243,7 @@ class Candidate:
             "as_org": self.as_org,
             "hosting_type": self.hosting_type,
             "scheme": self.scheme,
+            "port": self.port,
             "title": self.title,
             "status_code": self.status_code,
             "cert_sans": list(self.cert_sans),
@@ -320,6 +324,12 @@ class ScanContext:
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
     )
 
+    #: Parsed target metadata. ``target`` remains the stable display string.
+    scheme: str = ""
+    port: int = 0
+    host: str = ""
+    _target: Target = field(init=False, repr=False, compare=False)
+
     #: The hostname actually used for vhost probing (the target as given).
     vhost: str = ""
 
@@ -349,8 +359,30 @@ class ScanContext:
     stats: Dict[str, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        parsed = Target.parse(self.target)
+        self._target = parsed
+        self.target = parsed.display
+        self.scheme = parsed.scheme
+        self.port = parsed.port
+        self.host = parsed.host
         if not self.vhost:
-            self.vhost = self.target
+            self.vhost = parsed.host
+
+    @property
+    def authority(self) -> str:
+        return self._target.authority
+
+    @property
+    def base_url(self) -> str:
+        return self._target.url
+
+    def url_for(self, path: str = "/") -> str:
+        return self._target.url_for(path)
+
+    @property
+    def host_header(self) -> str:
+        return Target(host=self.vhost, scheme=self.scheme,
+                      port=self.port).host_header
 
     # ── candidates ───────────────────────────────────────────────────────────
 
@@ -396,6 +428,8 @@ class ScanContext:
         return {
             "target": self.target,
             "vhost": self.vhost,
+            "scheme": self.scheme,
+            "port": self.port,
             "started": self.started,
             "finished": datetime.now(timezone.utc).isoformat(),
             "baseline": {

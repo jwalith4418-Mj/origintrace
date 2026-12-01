@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Iterable, List, Optional
 
 from origintrace.models import OriginType, ScanContext, Verdict
+from origintrace.target import default_port
 
 #: Order matters: the first type found wins the headline.
 _HEADLINE_ORDER = [
@@ -172,6 +173,7 @@ def _row(verdict: Verdict, target: str = "") -> dict:
         "cdn": candidate.cdn_name,
         "waf": candidate.waf_name,
         "scheme": candidate.scheme,
+        "port": candidate.port,
         "title": candidate.title,
         "cert_sans": list(candidate.cert_sans),
         "favicon_mmh3": candidate.favicon_mmh3,
@@ -197,7 +199,8 @@ def as_csv(context: ScanContext) -> str:
     writer = csv.writer(output, lineterminator="\n")
     writer.writerow([
         "target", "ip", "type", "confidence", "score", "asn", "as_org",
-        "hosting_type", "cdn", "waf", "scheme", "favicon_mmh3", "evidence",
+        "hosting_type", "cdn", "waf", "scheme", "port", "favicon_mmh3",
+        "evidence",
     ])
     for verdict in context.verdicts:
         if verdict.origin_type is OriginType.REJECTED:
@@ -208,7 +211,7 @@ def as_csv(context: ScanContext) -> str:
             f"{verdict.confidence:.1f}", f"{verdict.score:.4f}",
             candidate.asn, candidate.as_org, candidate.hosting_type,
             candidate.cdn_name, candidate.waf_name, candidate.scheme,
-            candidate.favicon_mmh3,
+            candidate.port, candidate.favicon_mmh3,
             " ".join(item.kind.value for item in candidate.evidence),
         ])
     return output.getvalue()
@@ -329,7 +332,10 @@ def _tool_urls(context: ScanContext) -> List[str]:
             continue
         candidate = verdict.candidate
         scheme = candidate.scheme or "https"
+        port = candidate.port or default_port(scheme)
         host = f"[{candidate.ip}]" if ":" in candidate.ip else candidate.ip
+        if port != default_port(scheme):
+            host = f"{host}:{port}"
         urls.append(f"{scheme}://{host}")
     return urls
 
