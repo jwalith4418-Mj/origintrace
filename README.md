@@ -112,7 +112,8 @@ origintrace example.com --extended      # advanced passive sources
 origintrace example.com --jarm          # active JARM-style TLS fingerprint
 origintrace example.com --save reports  # JSON + Markdown artefacts
 origintrace example.com --json          # for pipelines
-origintrace --explain 203.0.113.9 -d example.com\norigintrace --list-sources             # offline source catalogue; no target needed
+origintrace --explain 203.0.113.9 -d example.com
+origintrace --list-sources             # offline source catalogue; no target needed
 ```
 
 <details>
