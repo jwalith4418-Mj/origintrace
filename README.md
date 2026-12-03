@@ -112,7 +112,7 @@ origintrace example.com --extended      # advanced passive sources
 origintrace example.com --jarm          # active JARM-style TLS fingerprint
 origintrace example.com --save reports  # JSON + Markdown artefacts
 origintrace example.com --json          # for pipelines
-origintrace --explain 203.0.113.9 -d example.com
+origintrace --explain 203.0.113.9 -d example.com\norigintrace --list-sources             # offline source catalogue; no target needed
 ```
 
 <details>
@@ -157,7 +157,7 @@ origintrace --explain 203.0.113.9 -d example.com
 | `--max N` | cap candidates to validate (default 40) |
 | `--max-hosts N` | cap hostnames collected from passive sources (default 300) |
 | `--workers N` | concurrent candidate validations (default 6) |
-| `--list-sources` | print every passive source and exit |
+| `--list-sources` | list default, extended, and baseline-derived sources offline, including credential needs |
 | `--rules` | detect the stack from the rule library |
 | `--probe-rules` | **send** the rules' probe paths (off by default) |
 | `--datasets` | print dataset counts |
