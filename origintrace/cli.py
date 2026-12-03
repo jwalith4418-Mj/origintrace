@@ -240,11 +240,11 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(f"{len(catalog)} passive source(s)")
         for heading, entries in sections:
-            print(f"\\n{heading} ({len(entries)}):")
+            print(f"\n{heading} ({len(entries)}):")
             for name, purpose, requires in entries:
                 access = f"key: {requires}" if requires else "keyless"
                 print(f"  {name:<18} {access:<22} {purpose}")
-        print("\\nOptional subdomain hints: --sub NAME or --hints (not counted as passive sources).")
+        print("\nOptional subdomain hints: --sub NAME or --hints (not counted as passive sources).")
         return 0
 
     targets: list[str] = []
