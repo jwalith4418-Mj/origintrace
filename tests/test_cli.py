@@ -7,7 +7,7 @@ from origintrace import cli, discover, sources
 
 def test_list_sources_is_offline_and_grouped(monkeypatch, capsys):
     def forbidden(*args, **kwargs):
-        raise AssertionError("source catalogue attempted network access or a scan")
+        raise AssertionError("catalogue attempted network access")
 
     monkeypatch.setattr(socket, "socket", forbidden)
     monkeypatch.setattr(socket, "getaddrinfo", forbidden)
