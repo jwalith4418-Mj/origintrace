@@ -244,7 +244,8 @@ def main(argv: list[str] | None = None) -> int:
             for name, purpose, requires in entries:
                 access = f"key: {requires}" if requires else "keyless"
                 print(f"  {name:<18} {access:<22} {purpose}")
-        print("\nOptional subdomain hints: --sub NAME or --hints (not counted as passive sources).")
+        print("\nOptional subdomain hints: --sub NAME or --hints "
+              "(not counted as passive sources).")
         return 0
 
     targets: list[str] = []
