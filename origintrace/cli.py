@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 
 from origintrace import (__version__, automation, datasets, discover, intel,
-                       pipeline, report, rules, runtime)
+                       pipeline, report, rules, runtime, sources)
 from origintrace.models import ScanContext
 from origintrace.target import Target
 
@@ -218,10 +218,33 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.list_sources:
         catalog = discover.source_catalog()
+        default_names = {source.name for source in discover.DEFAULT_SOURCES}
+        baseline_names = {
+            source.name for source in sources.PASSIVE_SOURCES
+            if source.collect is None
+        }
+        sections = (
+            (
+                "Default passive sources",
+                [row for row in catalog if row[0] in default_names],
+            ),
+            (
+                "Extended passive sources (--extended)",
+                [row for row in catalog
+                 if row[0] not in default_names and row[0] not in baseline_names],
+            ),
+            (
+                "Baseline-derived sources (headers / HTML)",
+                [row for row in catalog if row[0] in baseline_names],
+            ),
+        )
         print(f"{len(catalog)} passive source(s)")
-        for name, purpose, requires in catalog:
-            access = f"key: {requires}" if requires else "keyless"
-            print(f"  {name:<18} {access:<22} {purpose}")
+        for heading, entries in sections:
+            print(f"\\n{heading} ({len(entries)}):")
+            for name, purpose, requires in entries:
+                access = f"key: {requires}" if requires else "keyless"
+                print(f"  {name:<18} {access:<22} {purpose}")
+        print("\\nOptional subdomain hints: --sub NAME or --hints (not counted as passive sources).")
         return 0
 
     targets: list[str] = []
